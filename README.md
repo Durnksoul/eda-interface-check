@@ -8,7 +8,7 @@
 
 本项目于 2026 年 12 月 12 日立项，拟申报工具生态赛道。代码与文档由 AI 生成，仅供参考。
 
-[目标验收表](ACCEPTANCE.md) · [演示视频（MP4）](https://github.com/Durnksoul/eda-interface-check/releases/download/v0.1.0/eda-interface-check-demo.mp4)
+[目标验收表](ACCEPTANCE.md)
 
 ### 安装与运行
 
@@ -51,7 +51,7 @@ A read-only interface wiring checker for the official JLCEDA Pro CLI. It compare
 
 The project started on December 12, 2026 for the tooling track. Code and documentation are AI-generated and provided for reference.
 
-[Acceptance criteria](ACCEPTANCE.md) · [MP4 demo](https://github.com/Durnksoul/eda-interface-check/releases/download/v0.1.0/eda-interface-check-demo.mp4)
+[Acceptance criteria](ACCEPTANCE.md)
 
 Run the three commands in the Chinese section with Node.js 20 or newer. The fixtures exercise a six-link pass, a reversed differential pair, and an open pin combined with two control nets shorted together. `npm test` checks the same outcomes automatically. Exit codes are 0 for pass, 1 for wiring issues and 2 for invalid input or failure to read EDA. Use `--json` for script integration.
 
