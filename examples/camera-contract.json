@@ -1,0 +1,11 @@
+{
+  "interface": "Camera connector",
+  "links": [
+    { "id": "DATA_P", "from": {"ref":"J1","pin":"1"}, "to": {"ref":"U1","pin":"10"}, "swapWith":"DATA_N" },
+    { "id": "DATA_N", "from": {"ref":"J1","pin":"2"}, "to": {"ref":"U1","pin":"11"}, "swapWith":"DATA_P" },
+    { "id": "CAM_EN", "from": {"ref":"J1","pin":"3"}, "to": {"ref":"U1","pin":"12"} },
+    { "id": "RESET_N", "from": {"ref":"J1","pin":"4"}, "to": {"ref":"U1","pin":"13"} },
+    { "id": "GND_A", "from": {"ref":"J1","pin":"5"}, "to": {"ref":"U1","pin":"14"}, "group":"GND" },
+    { "id": "GND_B", "from": {"ref":"J1","pin":"6"}, "to": {"ref":"U1","pin":"15"}, "group":"GND" }
+  ]
+}

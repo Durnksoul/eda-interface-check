@@ -1,0 +1,20 @@
+{
+  "components": {
+    "connector": {
+      "props": { "Designator": "J1" },
+      "pinInfoMap": {
+        "p1":{"number":"1","net":"CAM_DATA_P"}, "p2":{"number":"2","net":"CAM_DATA_N"},
+        "p3":{"number":"3","net":"CTRL_JOINED"}, "p4":{"number":"4","net":"CTRL_JOINED"},
+        "p5":{"number":"5","net":"GND"}, "p6":{"number":"6","net":"GND"}
+      }
+    },
+    "controller": {
+      "props": { "Designator": "U1" },
+      "pinInfoMap": {
+        "p10":{"number":"10","net":"CAM_DATA_P"}, "p11":{"number":"11","net":""},
+        "p12":{"number":"12","net":"CTRL_JOINED"}, "p13":{"number":"13","net":"CTRL_JOINED"},
+        "p14":{"number":"14","net":"GND"}, "p15":{"number":"15","net":"GND"}
+      }
+    }
+  }
+}

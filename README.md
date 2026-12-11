@@ -8,10 +8,51 @@
 
 本项目于 2026 年 12 月 12 日立项，拟申报工具生态赛道。代码与文档由 AI 生成，仅供参考。
 
-[目标验收表](ACCEPTANCE.md)
+[目标验收表](ACCEPTANCE.md) · [演示视频（MP4）](https://github.com/Durnksoul/eda-interface-check/releases/download/v0.1.0/eda-interface-check-demo.mp4)
+
+### 安装与运行
+
+安装 Node.js 20 或以上版本。下载或克隆本仓库，在仓库目录打开终端即可运行。离线用例无需安装其他依赖。
+
+```powershell
+node bin/cli.mjs check --contract examples/camera-contract.json --netlist examples/pass.json
+node bin/cli.mjs check --contract examples/camera-contract.json --netlist examples/swapped.json
+node bin/cli.mjs check --contract examples/camera-contract.json --netlist examples/open-and-short.json
+npm test
+```
+
+| 用例 | 输入与预期结果 | 退出码 |
+| --- | --- | --- |
+| 正常接线 | `pass.json`，6/6 通过。两条 GND 连接允许共网。 | 0 |
+| P/N 反接 | `swapped.json`，4/6 通过，报告 1 条 `SWAPPED`，指出 DATA_P 和 DATA_N。 | 1 |
+| 漏接和短接 | `open-and-short.json`，3/6 通过，报告 `OPEN`（DATA_N 的 U1:11）和 `SHORT`（CAM_EN 与 RESET_N 共网）。 | 1 |
+
+用例是项目自建的可复现样例网表。输入错误或嘉立创 CLI 调用失败时退出码为 2。命令加 `--json` 可供脚本和桌面 AI 判断 `passed`、逐连接状态和 `issues`。
+
+### 验收已打开的嘉立创 PCB
+
+在嘉立创 EDA 专业版切到目标 PCB 标签页。选择 `session list` 中对应的会话 ID，从接线图编写接线表，然后执行检查。[嘉立创 CLI 文档](https://prodocs.lceda.cn/cn/api/guide/cli.html)
+
+```powershell
+lceda-pro doctor | Out-String
+lceda-pro session list | Out-String
+node bin/cli.mjs check --contract path/to/board-contract.json --session SESSION_ID --json
+```
+
+官方 CLI 若未加入 PATH，可加 `--eda "C:/path/to/lceda-pro.exe"`。国际版用 `--eda easyeda-pro`。可用 `node bin/cli.mjs snapshot --session SESSION_ID` 把当前板的网表打印到标准输出，再将文件给 `--netlist` 复查。导出的网表可能包含你的 PCB 资料。
+
+### 编写接线表
+
+参照 [相机接口接线表](examples/camera-contract.json)。每条 `links` 记录列出 `id` 及两个 `{ "ref": ..., "pin": ... }` 端点。默认每条记录独立成组。应共网的多个引脚用相同 `group` 表示，例如连接器的多个地脚。要特判反接，在两条记录里互填对方的 `id` 为 `swapWith`。工具按用户写入的接线表核对逻辑同网关系。PCB 是否完成布线、走线质量及电气规格仍由嘉立创 DRC、板级仿真或硬件测试覆盖。
 
 ## English
 
 A read-only interface wiring checker for the official JLCEDA Pro CLI. It compares a connector pin contract with a PCB netlist and reports missing, incorrect, reversed, or shorted connections with part and pin references.
 
 The project started on December 12, 2026 for the tooling track. Code and documentation are AI-generated and provided for reference.
+
+[Acceptance criteria](ACCEPTANCE.md) · [MP4 demo](https://github.com/Durnksoul/eda-interface-check/releases/download/v0.1.0/eda-interface-check-demo.mp4)
+
+Run the three commands in the Chinese section with Node.js 20 or newer. The fixtures exercise a six-link pass, a reversed differential pair, and an open pin combined with two control nets shorted together. `npm test` checks the same outcomes automatically. Exit codes are 0 for pass, 1 for wiring issues and 2 for invalid input or failure to read EDA. Use `--json` for script integration.
+
+On a live board, use `lceda-pro session list` to identify the window, switch to its PCB tab, and pass `--session` with a board-specific contract. Add `--eda` if the executable is outside PATH or named `easyeda-pro`. A contract lists two component-pin endpoints for each link, an optional shared `group`, and an optional reciprocal `swapWith`. The checker reads logical connectivity from the board netlist. Physical routing and electrical performance are separate checks.
