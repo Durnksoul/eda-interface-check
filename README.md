@@ -2,6 +2,8 @@
 
 #嘉立创EDA AI生态热身赛
 
+[下载 / Download](https://github.com/Durnksoul/eda-interface-check/releases/latest) · [版本记录 / Changelog](CHANGELOG.md)
+
 ## 中文
 
 一个只读的嘉立创 EDA CLI 验收工具。硬件开发者可以把连接器的预期引脚关系写成接线表，再从 PCB 网表检查引脚是否漏接、接错、反接或短接。报告指出对应位号、引脚、期望连接和实际网络，方便回到 EDA 修改。
@@ -12,7 +14,7 @@
 
 ### 安装与运行
 
-安装 Node.js 20 或以上版本。下载或克隆本仓库，在仓库目录打开终端即可运行。离线用例无需安装其他依赖。
+安装 Node.js 20 或以上版本。从发布页下载 `eda-interface-check_v*.zip` 并解压，或克隆本仓库。在包含 `package.json` 的目录打开终端即可运行。离线用例无需安装其他依赖。
 
 ```powershell
 node bin/cli.mjs check --contract examples/camera-contract.json --netlist examples/pass.json
@@ -53,6 +55,6 @@ The project started on December 12, 2026 for the tooling track. Code and documen
 
 [Acceptance criteria](ACCEPTANCE.md)
 
-Run the three commands in the Chinese section with Node.js 20 or newer. The fixtures exercise a six-link pass, a reversed differential pair, and an open pin combined with two control nets shorted together. `npm test` checks the same outcomes automatically. Exit codes are 0 for pass, 1 for wiring issues and 2 for invalid input or failure to read EDA. Use `--json` for script integration.
+Download and extract `eda-interface-check_v*.zip` from Releases, or clone the repository. Open a terminal in the directory containing `package.json` and run the commands in the Chinese section with Node.js 20 or newer. The fixtures exercise a six-link pass, a reversed differential pair, and an open pin combined with two control nets shorted together. `npm test` checks the same outcomes automatically. Exit codes are 0 for pass, 1 for wiring issues and 2 for invalid input or failure to read EDA. Use `--json` for script integration.
 
 On a live board, use `lceda-pro session list` to identify the window, switch to its PCB tab, and pass `--session` with a board-specific contract. Add `--eda` if the executable is outside PATH or named `easyeda-pro`. A contract lists two component-pin endpoints for each link, an optional shared `group`, and an optional reciprocal `swapWith`. The checker reads logical connectivity from the board netlist. Physical routing and electrical performance are separate checks.
