@@ -1,5 +1,13 @@
 # 版本记录 · Changelog
 
+## v0.1.2
+
+- 新增可直接导入嘉立创 EDA 专业版的 `.eext`。在 PCB 面板选择或编辑接线表，查看通过数量、实际引脚和网络，以及漏接、反接、短接等问题。
+- 面板与 CLI 共用接线检查逻辑。内置离线示例，可查看含漏接和短接的报告。
+- 新增扩展打包命令，默认输出到「插件输出目录」。
+- Added an importable JLCEDA Pro extension. The PCB panel accepts editable wiring contracts and shows connection counts, pins, nets, and wiring issues.
+- The panel shares the CLI checker and includes an offline example. The extension build emits a local `.eext` package.
+
 ## v0.1.1
 
 相比 [v0.1.0](https://github.com/Durnksoul/eda-interface-check/releases/tag/v0.1.0)，本版新增可直接运行的 ZIP，内含 CLI、接线表、三个网表示例和自动测试。使用 Node.js 20 及以上即可跑离线样例。

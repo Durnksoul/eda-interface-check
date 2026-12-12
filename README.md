@@ -12,6 +12,12 @@
 
 [目标验收表](ACCEPTANCE.md)
 
+### 在嘉立创 EDA 导入扩展
+
+在嘉立创 EDA 专业版打开 **高级 → 扩展管理器 → 导入**，选择 `eda-interface-check_v0.1.2.eext` 并启用。打开目标 PCB，从 **高级 → 接口接线验收 → 检查当前 PCB** 进入。选择项目的接线表 JSON，或在面板中填写，再点「检查当前 PCB」。点「试跑离线示例」可先查看漏接和短接报告。扩展读取网表并在本机检查。
+
+从源码打包时，在项目目录运行 `npm ci` 和 `npm run build:extension`。默认输出到上一级的「插件输出目录」，可用 `npm run build:extension -- ./artifacts` 指定输出位置。
+
 ### 安装与运行
 
 安装 Node.js 20 或以上版本。从发布页下载 `eda-interface-check_v*.zip` 并解压，或克隆本仓库。在包含 `package.json` 的目录打开终端即可运行。离线用例无需安装其他依赖。
@@ -54,6 +60,8 @@ A read-only interface wiring checker for the official JLCEDA Pro CLI. It compare
 The project started on December 12, 2026 for the tooling track. Code and documentation are AI-generated and provided for reference.
 
 [Acceptance criteria](ACCEPTANCE.md)
+
+The `eda-interface-check_v0.1.2.eext` package opens under **Advanced → Interface Wiring Check** after import in JLCEDA Pro's Extension Manager. Select a wiring contract for the current PCB or run the bundled offline example. To build the extension, run `npm ci` and `npm run build:extension -- ./artifacts` in this repository.
 
 Download and extract `eda-interface-check_v*.zip` from Releases, or clone the repository. Open a terminal in the directory containing `package.json` and run the commands in the Chinese section with Node.js 20 or newer. The fixtures exercise a six-link pass, a reversed differential pair, and an open pin combined with two control nets shorted together. `npm test` checks the same outcomes automatically. Exit codes are 0 for pass, 1 for wiring issues and 2 for invalid input or failure to read EDA. Use `--json` for script integration.
 

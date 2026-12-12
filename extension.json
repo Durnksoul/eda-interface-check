@@ -1,0 +1,26 @@
+{
+  "name": "eda-interface-check",
+  "uuid": "62d414dbb8a746708c2d16c54787ff61",
+  "displayName": "嘉立创接口接线验收",
+  "description": "用接线表只读核对当前 PCB 的连接器引脚，报告反接、漏接、短接和网络不一致",
+  "version": "0.1.2",
+  "publisher": "soul",
+  "engines": { "eda": ">=4.1.105 <5.0.0" },
+  "categories": "PCB",
+  "keywords": ["PCB", "接线验收", "网表", "连接器"],
+  "images": {},
+  "dependentExtensions": {},
+  "activationEvents": {},
+  "entry": "./dist/index",
+  "headerMenus": {
+    "pcb": [{
+      "id": "62d414dbb8a746708c2d16c54787ff61-menu",
+      "title": "接口接线验收",
+      "menuItems": [{
+        "id": "62d414dbb8a746708c2d16c54787ff61-check",
+        "title": "检查当前 PCB…",
+        "registerFn": "openChecker"
+      }]
+    }]
+  }
+}

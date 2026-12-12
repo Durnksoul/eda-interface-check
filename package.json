@@ -1,8 +1,9 @@
 {
   "name": "eda-interface-check",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "engines": { "node": ">=20" },
-  "scripts": { "test": "node --test" }
+  "scripts": { "test": "node --test", "build:extension": "node build-extension.mjs" },
+  "devDependencies": { "esbuild": "0.24.2", "jszip": "3.10.1" }
 }
