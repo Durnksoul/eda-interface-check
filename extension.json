@@ -1,25 +1,33 @@
 {
-  "name": "eda-interface-check",
-  "uuid": "62d414dbb8a746708c2d16c54787ff61",
-  "displayName": "嘉立创接口接线验收",
-  "description": "用接线表只读核对当前 PCB 的连接器引脚，报告反接、漏接、短接和网络不一致",
-  "version": "0.1.2",
+  "name": "pcb-differential-assistant",
+  "uuid": "4e795ff631e04cc2b7ea8e84c1fd8e6f",
+  "displayName": "PCB信号仿真",
+  "description": "AI 识别 PCB 高速信号，统一分档初筛 HDMI、USB、MIPI、LVDS、DP、PCIe、SATA 和以太网",
+  "version": "0.8.5",
   "publisher": "soul",
   "engines": { "eda": ">=4.1.105 <5.0.0" },
   "categories": "PCB",
-  "keywords": ["PCB", "接线验收", "网表", "连接器"],
+  "keywords": ["PCB", "HDMI", "USB", "MIPI", "Ethernet", "仿真", "信号完整性"],
   "images": {},
   "dependentExtensions": {},
   "activationEvents": {},
   "entry": "./dist/index",
   "headerMenus": {
     "pcb": [{
-      "id": "62d414dbb8a746708c2d16c54787ff61-menu",
-      "title": "接口接线验收",
+      "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-menu",
+      "title": "PCB信号仿真",
       "menuItems": [{
-        "id": "62d414dbb8a746708c2d16c54787ff61-check",
-        "title": "检查当前 PCB…",
-        "registerFn": "openChecker"
+        "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-signals",
+        "title": "高速信号初筛",
+        "registerFn": "openSignals"
+      }, {
+        "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-ai",
+        "title": "AI 模型",
+        "menuItems": [{
+          "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-ai-settings",
+          "title": "配置模型与 API…",
+          "registerFn": "openModelSettings"
+        }]
       }]
     }]
   }

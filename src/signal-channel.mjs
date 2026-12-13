@@ -1,0 +1,303 @@
+import { makeEye, prepare, transfer } from './hdmi-channel.mjs'
+import { appendLoadedLine, channelCases, isPowerReference, localizedLoads, returnCoverage,
+  returnGeometry, RETURN_SEARCH_MM, SPEED_OF_LIGHT, viaParts } from './channel-discontinuities.mjs'
+import { microstripParameters } from './microstrip.mjs'
+import { evaluateUsbReturnPaths } from './usb-return-path.mjs'
+
+const db = pair => 20 * Math.log10(Math.max(1e-10, Math.hypot(...pair)))
+
+export const signalVerdicts = {
+  works: '预计能用（选中走线初筛）',
+  fails: '预计不能用（选中走线初筛）',
+  conditional: '满足所列条件时预计能用',
+  unknown: '数据不足，无法判断能否使用',
+}
+
+function assemble(layout, differential, scenario, candidate) {
+  const { stress } = scenario
+  const parts = [{ type: 'C', value: (stress ? 0.30 : 0.12) * 1e-12 }]
+  const sections = [], loading = []
+  let lengthMm = 0, delay = 0, skew = 0
+  for (const [i, span] of layout.spans.entries()) {
+    const loads = localizedLoads(span, differential, stress, { height: layout.height, scenario })
+    loading.push(...loads.map(({ part, ...item }) => ({ ...item, at: lengthMm + item.at })))
+    let spanDelay = 0, offset = 0
+    for (const line of span.lines) {
+      const { section, width } = line
+      const cross = microstripParameters(width, section)
+      if (!cross || !Number.isFinite(cross.ohms)) throw new Error('走线截面超出微带模型范围。')
+      const coupling = height => differential ? 2 * (1 - 0.48 * Math.exp(-0.96 * line.gap / height)) : 1
+      const ordinary = coupling(section.height) * cross.ohms
+      const hasReference = line.ground || scenario.adjacentPower && isPowerReference(line.ref)
+      const changed = hasReference ? null : returnGeometry(line, stress)
+      const z0 = changed ? Math.max(ordinary, coupling(changed.height) * changed.ohms) * changed.multiplier : ordinary
+      const effectiveEr = changed?.effectiveEr ?? cross.effectiveEr
+      const td = Math.sqrt(effectiveEr) * 1e-3 / SPEED_OF_LIGHT
+      sections.push({ startMm: lengthMm, lengthMm: line.length, ohms: line.ground ? ordinary : null,
+        estimatedOhms: z0, layer: span.layer, reference: span.section.reference, net: line.ref, lateralMm: line.lateral })
+      appendLoadedLine(parts, { type: 'line', length: line.length, z0, td, er: section.er, effectiveEr,
+        width: width * 1e-3, thickness: section.thickness * 1e-3 }, loads, offset)
+      lengthMm += line.length
+      offset += line.length
+      spanDelay += line.length * td
+    }
+    delay += spanDelay
+    if (differential) skew += (span.pLength - span.nLength) * spanDelay / span.length
+    const joint = layout.joints[i]
+    if (!joint) continue
+    if (joint.via) parts.push(...viaParts(joint.via, layout.height, span.section.er, scenario))
+    else {
+      const resistive = joint.series[0].type === 'R'
+      const values = joint.series.map(item => item.value)
+      const r = resistive ? values.reduce((total, item) => total + item, 0) : values.length * (stress ? 0.07 : 0.03)
+      const l = values.length * (resistive ? (stress ? 0.32 : 0.14) : (stress ? 0.65 : 0.25)) * 1e-9
+      const c = resistive ? 0 : 1 / values.reduce((total, item) => total + 1 / item, 0)
+      parts.push({ type: 'series', r, l, c })
+    }
+  }
+  if (['usb2', 'usb3', 'lvds'].includes(candidate.protocol)) {
+    parts.push({ type: 'L', value: (stress ? 1.6 : 0.65) * 1e-9 })
+  }
+  parts.push({ type: 'C', value: (stress ? 0.50 : 0.17) * 1e-12 })
+  return { parts, sections, lengthMm, delay, skew, loading }
+}
+
+function solveCase(channel, scenario, candidate, mode, target, plotData) {
+  const { stress } = scenario
+  const prepared = prepare(channel.parts, scenario, candidate.nets.length)
+  const cmos = candidate.protocol === 'rgmii'
+  const f = mode.frequencyMHz * 1e6
+  const termination = cmos ? { sourceOhms: stress ? 38 : 24, loadF: (stress ? 8 : 4) * 1e-12 } :
+    stress ? { sourceOhms: 0.9 * target, loadOhms: 1.1 * target } : undefined
+  const response = transfer(prepared, f, target, termination)
+  const loss = -db(response.s21)
+  const reflection = db(response.s11)
+  const harmonic = mode.waveform === 'clock' ? transfer(prepared, 3 * f, target, termination) : null
+  const clockHarmonicLossDb = harmonic ? -db(harmonic.voltage ?? harmonic.s21) : null
+  const ui = mode.rateMHz ? 1e-6 / mode.rateMHz : null
+  const risePs = mode.edgePs?.[candidate.protocol === 'usb2' ? 0 : Number(stress)] ??
+    (cmos ? (stress ? 900 : 580) : Math.min(stress ? 325 : 230, ui * 1e12 * 0.30))
+  const evaluateEye = ['nrz', 'cmos'].includes(mode.waveform)
+  const recoverClock = candidate.protocol === 'usb3'
+  const timing = { ui, risePs, eyeBandwidth: Math.min(24e9, 8 / ui), recoverClock, fixedPhase: !recoverClock, symmetricMask: true, plotData }
+  const eye = evaluateEye ? makeEye(prepared, timing, target, termination) : null
+  // With matched ends the passive reciprocal channel has the same S21 in both directions.
+  const reverseEye = eye && candidate.protocol === 'usb2' ?
+    (termination ? makeEye([...prepared].reverse(), { ...timing, plotData: false }, target, termination) : eye) : null
+  const referenceEqualizedEye = eye && candidate.protocol === 'usb3' && mode.rateMHz === 5000 ?
+    makeEye(prepared, { ...timing, eq: true, plotData: false }, target, termination) : null
+  if (![loss, reflection, ...(clockHarmonicLossDb === null ? [] : [clockHarmonicLossDb]),
+    ...[eye, reverseEye, referenceEqualizedEye].filter(Boolean).flatMap(item => [item.height, item.width])].every(Number.isFinite)) {
+    throw new Error('通道仿真没有得到有限结果。')
+  }
+  return { prepared, loss, reflection, clockHarmonicLossDb, eye, reverseEye, referenceEqualizedEye,
+    risePs: evaluateEye ? risePs : null, clockAmplitude: db(response.voltage ?? response.s21) }
+}
+
+function passesEye(eye) {
+  return !eye || (eye.height >= 0.70 && eye.width >= 0.55)
+}
+
+function compactCase({ loss, reflection, clockHarmonicLossDb, eye, reverseEye, referenceEqualizedEye }) {
+  const metrics = item => item ? { height: item.height, width: item.width } : null
+  return { lossDb: loss, reflectionDb: reflection, clockHarmonicLossDb,
+    eye: metrics(eye), reverseEye: metrics(reverseEye), referenceEqualizedEye: metrics(referenceEqualizedEye) }
+}
+
+function usbReturnTiming(layout, mode, jointVias) {
+  const delayMm = (length, section) => length * Math.sqrt(section.er)
+  const main = layout.spans.reduce((sum, span) =>
+    sum + delayMm(Math.max(span.pLength, span.nLength), span.section), 0)
+  const er = Math.max(...layout.spans.map(span => span.section.er))
+  const mainVias = jointVias.length ? jointVias.length * delayMm(layout.height, { er }) : 0
+  const branches = layout.spans.flatMap(span => (span.marks ?? []).filter(mark => mark.branch))
+  const longestBranch = Math.max(0, ...branches.map(mark => mark.branch.lines.reduce((sum, line) =>
+    sum + delayMm(line.via ? layout.height : line.length, line.section), 0)))
+  const roundTripPs = 2 * (main + mainVias + longestBranch) * 1e9 / SPEED_OF_LIGHT
+  const edgePs = mode.edgePs[0]
+  return { roundTripPs, edgePs, edgeFraction: roundTripPs / edgePs }
+}
+
+function describePowerReturns(references) {
+  return references.map(({ rail, capacitors, protection, indirect }) => {
+    const direct = capacitors.length ? '直连去耦 ' + capacitors.join('、') : '网表未找到直连去耦电容'
+    const shunts = protection.length ? '，另有对地二极管 ' + protection.join('、') : ''
+    const bridges = indirect.map(path => `，经 ${path.ref} 接 ${path.rail} 去耦 ${path.capacitors.join('、')}`).join('')
+    return `${rail} 覆铜参考段有待确认回流。${direct}${shunts}${bridges}。这些路径的高频阻抗未核实。`
+  })
+}
+
+function describeUsbReturnPaths(paths) {
+  return paths.map(path => {
+    const route = path.capacitor ? `${path.ref} → ${path.capacitor} → GND` : `${path.ref} → GND`
+    const model = path.dcResistanceOhms ?
+      `保险丝数据表的直流电阻参数 ${path.dcResistanceOhms.join('/')} Ω，后级电容并联标称 ${path.capacitanceUf.toFixed(1)} µF。` :
+      path.idealCapacitiveReactanceOhms === undefined ? '' :
+        `按 ${path.capacitancePf} pF 计算，器件理想容抗在 ${path.frequencyMHz} MHz 为 ${path.idealCapacitiveReactanceOhms.toFixed(1)} Ω。`
+    const dielectric = path.straightPlaneDelayPs === undefined ? '' :
+      `按参考层间介质估算，直线往返约 ${path.straightPlaneDelayPs.toFixed(0)} ps。`
+    return `${path.rail} 经 ${route}。换层点到首个焊盘直线 ${path.toPadMm.toFixed(1)} mm，` +
+      `完整支路几何下界 ${path.minimumPathMm.toFixed(1)} mm（即使按光速传播也至少 ${path.minimumDelayPs.toFixed(0)} ps）。${dielectric}` +
+      `首段直线投影上同网参考铜覆盖约 ${(100 * path.projectedPlaneCoverage).toFixed(0)}%。${model}`
+  })
+}
+
+function simulateChannel(layout, candidate, mode, plotData) {
+  const differential = candidate.nets.length === 2
+  const usb2 = candidate.protocol === 'usb2'
+  const powerReferences = layout.powerReferences ?? []
+  const adjacentPower = usb2 && powerReferences.length > 0
+  const target = candidate.protocol === 'pcie' && candidate.role === 'clock' ? 100 : mode.targetOhms
+  const channel = assemble(layout, differential, channelCases.stress, candidate)
+  const typicalScenario = adjacentPower ? { ...channelCases.typical, adjacentPower: true } : channelCases.typical
+  const typicalChannel = assemble(layout, differential, typicalScenario, candidate)
+  const stress = solveCase(channel, channelCases.stress, candidate, mode, target, plotData)
+  const typical = solveCase(typicalChannel, typicalScenario, candidate, mode, target, false)
+  const { eye, loss, reflection, clockHarmonicLossDb, risePs } = stress
+  const ground = returnCoverage(layout.spans)
+  const known = channel.sections.filter(section => section.ohms !== null)
+  const lengthInRange = known.filter(section => Math.abs(section.ohms - target) <= 0.15 * target)
+    .reduce((total, section) => total + section.lengthMm, 0)
+  const longest = known.reduce((best, item) => !best || item.lengthMm > best.lengthMm ? item : best, null)
+  const vias = layout.joints.filter(joint => joint.via).map(joint => joint.via)
+  const branchVias = layout.spans.flatMap(span => span.marks ?? [])
+    .flatMap(mark => mark.branch?.lines ?? []).filter(line => line.via).map(line => line.via)
+  const allVias = [...vias, ...branchVias]
+  const series = layout.joints.filter(joint => joint.series).flatMap(joint => joint.series)
+  const coverage = 1 - ground.openingMm / channel.lengthMm
+  const groundThresholdMm = Math.min(0.5, 0.05 * channel.lengthMm)
+  const unconfirmedReferences = new Map()
+  for (const section of channel.sections.filter(item => item.ohms === null && item.lateralMm == null)) {
+    const ref = section.reference || '未识别参考层'
+    unconfirmedReferences.set(ref, (unconfirmedReferences.get(ref) ?? 0) + section.lengthMm)
+  }
+  const unconfirmedGround = [...unconfirmedReferences].map(([reference, lengthMm]) => ({ reference, lengthMm }))
+  const skewUi = differential ? Math.abs(channel.skew) * 1e6 *
+    (mode.waveform === 'clock' ? mode.frequencyMHz : mode.rateMHz) : null
+  const referenceUnresolved = ground.unresolvedMm + ground.branchUnresolvedMm > groundThresholdMm
+  const usbTiming = usb2 && differential && referenceUnresolved ? usbReturnTiming(layout, mode, vias) : null
+  const remotePaths = usbTiming && mode.id === 'high' ?
+    evaluateUsbReturnPaths(layout.usbReturnPaths ?? [], mode.frequencyMHz, usbTiming.edgePs) : []
+  const usbShortEstimate = usbTiming && ['low', 'full'].includes(mode.id) && usbTiming.edgeFraction <= 0.1 &&
+    [stress, typical].every(item => item.eye && item.reverseEye &&
+      passesEye(item.eye) && passesEye(item.reverseEye) && item.loss <= 3) && skewUi <= 0.10
+  const groundReason = `在距走线 ${RETURN_SEARCH_MM} mm 内，主线 ${ground.unresolvedMm.toFixed(2)} mm、支线合计 ${ground.branchUnresolvedMm.toFixed(2)} mm` +
+    ` 的参考层未找到可核对的地铜（${unconfirmedGround.map(item => item.reference).join('、') || '支线参考层'}）。`
+  const timingReason = usbTiming ? `计入主线、过孔和最长支线的估算往返时延约 ${usbTiming.roundTripPs.toFixed(0)} ps，` +
+    `占此档最快边沿的 ${(100 * usbTiming.edgeFraction).toFixed(1)}%。` : ''
+  const limits = [
+    [referenceUnresolved && !usbShortEstimate, groundReason + (usbTiming ?
+      timingReason + '实际回流无法确认，暂不能判断能否使用。' : `未确认长度超过 ${groundThresholdMm.toFixed(2)} mm 门限。`)],
+    [allVias.some(via => via.returnDistance === null && via.antipad === null),
+      '有换层过孔缺少可核对的回流孔和避空。'],
+    [layout.loading.length, '这些中途焊盘或器件缺少寄生模型：' + layout.loading.join('、') + '。'],
+    [layout.joints.some(joint => joint.mismatched), '差分两侧串联器件数值不同，缺少模式转换模型。'],
+    [layout.sharedSataWithoutEndpoint, 'USB/SATA 复用网络未接到可确认的 SATA 接口。'],
+    [mode.highRate, '此高速档位需要收发器均衡和器件、过孔的详细模型。'],
+    [mode.lanes > 1, `此档位需要 ${mode.lanes} 条数据通道，当前只复核了所选通道。`],
+  ].filter(([applies]) => applies).map(([, reason]) => reason)
+  const deviceLimit = layout.bridge && candidate.protocol === 'dphy' && mode.rateMHz > 1000
+  const maskFailed = !passesEye(eye) || !passesEye(stress.reverseEye)
+  const nominalPass = passesEye(typical.eye) && passesEye(typical.reverseEye)
+  const equalizerPass = stress.referenceEqualizedEye && passesEye(stress.referenceEqualizedEye)
+  const marginMissing = maskFailed || candidate.protocol === 'usb3' && loss > 3
+  const marginal = marginMissing && (nominalPass && typical.loss <= 3 || equalizerPass)
+  const lossExceeded = mode.waveform === 'clock' ?
+    stress.clockAmplitude < -3 || !['dphy', 'rgmii'].includes(candidate.protocol) && clockHarmonicLossDb > 3 : loss > 3
+  const skewExceeded = skewUi !== null && skewUi > (mode.waveform === 'clock' ? 0.05 : 0.10)
+  const problems = [
+    [deviceLimit, '端点 GM8775C 超过 1 Gb/s/通道上限。'],
+    [lengthInRange < 0.8 * (channel.lengthMm - ground.openingMm), '已知截面超过 20% 长度偏离目标阻抗 ±15%。'],
+    [skewExceeded, '差分线内的估算时延差超过初筛阈值。'],
+    [loss > 3, '评估频点的板内插损大于 3 dB。'],
+    [clockHarmonicLossDb !== null && clockHarmonicLossDb > 3, '时钟三次谐波衰减大于 3 dB。'],
+    [maskFailed, '保守模型的归一化眼高或眼宽低于 70% 或 0.55 UI。'],
+  ].filter(([applies]) => applies).map(([, reason]) => reason)
+  const conditions = [...(layout.conditions ?? [])]
+  if (usbShortEstimate) {
+    conditions.push(timingReason + '板内路径相对该档边沿较短，两组模型的双向眼图及插损达到初筛门限。' +
+      '须由两端支持并正确配置所选速率。' + groundReason)
+  }
+  if (referenceUnresolved && adjacentPower) conditions.push(...describePowerReturns(powerReferences))
+  if (remotePaths.length) {
+    conditions.push(...describeUsbReturnPaths(remotePaths))
+    if (remotePaths.some(path => path.edgeFraction > 0.1 || path.projectedPlaneCoverage < 1)) {
+      conditions.push('这些支路的距离或覆铜投影不满足局部回流近似，保留为独立回流证据；眼图仍按板内走线模型估算。')
+    }
+  } else if (usbTiming && mode.id === 'high' && layout.usbReturnPathDetail) {
+    conditions.push('未能核对回流器件的焊盘几何。' + layout.usbReturnPathDetail)
+  }
+  if (allVias.some(via => via.incompleteClearance || via.antipad === null)) {
+    conditions.push('部分换层的避空无法完整核对，过孔电容采用近似值。')
+  }
+  if (allVias.some(via => via.returnDistance === null || via.returnDistance > 3)) {
+    conditions.push('部分换层的最近地过孔距离无法确认或超过 3 mm，需核对过孔回流。')
+  }
+  const openBranchLengths = channel.loading.filter(load => load.pin).map(load => load.lengthMm)
+  if (candidate.typeC && mode.id === 'high' && openBranchLengths.some(length => length > 2.5)) {
+    conditions.push('最长 Type-C 开路支线为 ' + Math.max(...openBranchLengths).toFixed(2) +
+      ' mm，超过 2.5 mm 布局参考值，需实测该插向的高速余量。')
+  }
+  if (layout.magnetics && mode.id === '10' && candidate.protocol === 'ethernet') {
+    conditions.push('G2406S 资料列出 100/1000BASE-T。10BASE-T 需确认磁性器件和 PHY 支持。')
+  }
+  if (marginal) conditions.push(equalizerPass ?
+    '5 Gb/s 参考均衡能恢复初筛眼图，需核对实际收发器均衡、ESD 电容及接收端余量。' :
+    '典型模型达到门限，须确认实际保护器件、回流和端点参数接近典型模型，并验证眼图余量。')
+  const decision = deviceLimit ? 'fails' : limits.length ? 'unknown' :
+    skewExceeded || (lossExceeded || maskFailed) && !marginal ? 'fails' : conditions.length ? 'conditional' : 'works'
+  const sweepStartMHz = Math.max(0.01, Math.min(10, mode.frequencyMHz / 10))
+  const sweepEndMHz = 3 * mode.frequencyMHz
+  const sweep = plotData ? Array.from({ length: 121 }, (_, i) => {
+    const frequencyMHz = sweepStartMHz * (sweepEndMHz / sweepStartMHz) ** (i / 120)
+    const sample = transfer(stress.prepared, frequencyMHz * 1e6, target)
+    return { frequencyMHz, s21: db(sample.s21), s11: db(sample.s11) }
+  }) : undefined
+  const verdict = decision === 'unknown' && usbTiming && !usbShortEstimate && limits.length === 1 ?
+    '回流未确认，暂无法判断能否使用' : signalVerdicts[decision]
+  return { decision, verdict, mode, targetOhms: target,
+    endpoints: layout.endpoints, lengthMm: channel.lengthMm, pLengthMm: layout.spans.reduce((sum, span) => sum + span.pLength, 0),
+    nLengthMm: differential ? layout.spans.reduce((sum, span) => sum + span.nLength, 0) : null,
+    viaCount: vias.length, vias, ...(branchVias.length ? { branchVias } : {}),
+    series, delayPs: channel.delay * 1e12, skewPs: differential ? Math.abs(channel.skew) * 1e12 : null,
+    lossDb: loss, reflectionDb: reflection, clockHarmonicLossDb, risePs,
+    impedanceOhms: longest?.ohms ?? null, groundCoverage: coverage, unconfirmedGround, groundThresholdMm,
+    returnPath: ground, loading: channel.loading, conditions, limits, problems,
+    ...(usbTiming ? { usbReturn: { ...usbTiming, shortPathEstimate: Boolean(usbShortEstimate), powerReferences,
+      ...(remotePaths.length ? { paths: remotePaths } : {}) } } : {}),
+    ...(adjacentPower ? { typicalReference: '假设电源覆铜可作为交流参考' } : {}),
+    cases: { typical: { ...compactCase(typical), loading: typicalChannel.loading }, stress: compactCase(stress) },
+    eye: eye ? { height: eye.height, width: eye.width, ...(plotData ? { traces: eye.traces } : {}) } : null,
+    ...(plotData ? { sweep, sections: channel.sections, sweepStartMHz, sweepEndMHz } : {}),
+  }
+}
+
+export function simulateSignal(layout, candidate, mode, plotData = true) {
+  if (!layout.orientations) return simulateChannel(layout, candidate, mode, plotData)
+  const outcomes = layout.orientations.map(({ orientation, layout: route, detail }) => {
+    try {
+      if (!route) throw new Error(detail)
+      return { orientation, ...simulateChannel(route, candidate, mode, plotData) }
+    } catch (error) {
+      return { orientation, mode, decision: 'unknown', verdict: signalVerdicts.unknown,
+        limits: [String(error?.message || error)], conditions: [], problems: [] }
+    }
+  })
+  const severity = { works: 0, conditional: 1, unknown: 2, fails: 3 }
+  const worstFirst = (a, b) => severity[b.decision] - severity[a.decision] ||
+    Math.min(a.eye?.width ?? 1, a.cases?.stress.reverseEye?.width ?? 1) -
+    Math.min(b.eye?.width ?? 1, b.cases?.stress.reverseEye?.width ?? 1) || b.lossDb - a.lossDb
+  const ranked = [...outcomes].sort(worstFirst)
+  const display = ranked.find(item => Number.isFinite(item.lengthMm)) ?? ranked[0]
+  const { decision, verdict } = ranked[0]
+  const orientations = outcomes.map(({ sweep, sections, eye, ...summary }) =>
+    ({ ...summary, eye: eye ? { height: eye.height, width: eye.width } : null }))
+  const alternate = outcomes.find(item => item !== display && item.sweep)
+  const alternatePlot = alternate && {
+    orientation: alternate.orientation, lengthMm: alternate.lengthMm, risePs: alternate.risePs, eye: alternate.eye,
+    sections: alternate.sections, sweep: alternate.sweep, sweepStartMHz: alternate.sweepStartMHz,
+    sweepEndMHz: alternate.sweepEndMHz, targetOhms: alternate.targetOhms,
+  }
+  return { ...display, decision, verdict, displayOrientation: display.orientation, orientations,
+    ...(alternatePlot ? { alternatePlot } : {}) }
+}
