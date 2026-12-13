@@ -50,7 +50,7 @@ npm run build
 | Type-C 两种插向与过孔支线 | `node --test --test-name-pattern "unused pin is an open stub" test/channel-model.test.mjs` | 更换插向后，工作的接触脚和悬空支线互换。过孔按实际位置进入主线或支线。 |
 | 低速和高速回流不确定场景 | `node --test --test-name-pattern "conditional short-path estimate" test/channel-model.test.mjs` | 短通道的 12 Mb/s 得到有条件结论，480 Mb/s 保留「回流未确认」。缺少其它关键模型或走线变长时，12 Mb/s 也保留待判断。 |
 
-运行 `npm test` 可执行全部离线测试。联网模型的验证命令和实际运行记录见 [模型验证](MODEL-VERIFICATION.md)。
+运行 `npm test` 可执行全部离线测试。Codex 联网样例已用 GPT‑5.6 Terra 识别合成的 MIPI CSI‑2 数据对。 [复现命令与运行记录](MODEL-VERIFICATION.md)
 
 ### 功能与范围
 
@@ -185,7 +185,7 @@ npm run build
 
 In JLCEDA Pro, open **Advanced → Extension Manager → Import**. Import `插件输出目录/pcb-differential-assistant_v*.eext` and enable it. Open a PCB, then choose **Advanced → PCB信号仿真 → 高速信号初筛**. If v0.3.0 prevents the Extension Manager from opening, use the official recovery instructions before importing the update. [EasyEDA Pro error handling](https://prodocs.lceda.cn/en/api/guide/error-handling.html)
 
-Build the v0.8.5 review package with the commands above. See [Acceptance](ACCEPTANCE.md) for what was verified and [Development history](DEVELOPMENT.md) for the project's provenance.
+Build the v0.8.5 review package with the commands above. The GPT‑5.6 Terra online fixture identified a synthetic MIPI CSI‑2 data pair. [Reproduction and results](MODEL-VERIFICATION.md) · [Acceptance](ACCEPTANCE.md) · [Development history](DEVELOPMENT.md)
 
 ### Features and limits
 

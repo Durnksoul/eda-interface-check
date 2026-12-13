@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { createCodexBridge, codexRuntime } from '../cli/codex-bridge.mjs'
 import { identificationInput, loadSignalInventory, readIdentifiedSignals } from '../src/signal-identification.mjs'
 
-const model = process.argv[2] ?? 'gpt-5.4-mini'
+const model = process.argv[2] ?? 'gpt-5.6-terra'
 if (!/^[a-z\d][a-z\d._-]{0,80}$/i.test(model) || model === 'auto') throw new Error('Provide an explicit Codex model ID.')
 const binary = process.env.PCB_CODEX_BIN || (process.platform === 'win32' ? 'codex.exe' : 'codex')
 const pair = ['BOARD_20', 'BOARD_21']
