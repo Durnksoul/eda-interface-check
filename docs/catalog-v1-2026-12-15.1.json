@@ -1,0 +1,197 @@
+{
+  "schemaVersion": 1,
+  "revision": "2026-12-15.1",
+  "models": [
+    {
+      "id": "ti:TPD1E01B04DPYR:DPY",
+      "maker": "ti",
+      "mpn": "TPD1E01B04DPYR",
+      "package": "DPY",
+      "aliases": [],
+      "footprints": [
+        "X1SON-2"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": true
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        0.2,
+        0.23
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "datasheet-max",
+      "conditions": "1 MHz，0 V，25 °C",
+      "source": {
+        "url": "https://www.ti.com/lit/ds/symlink/tpd1e01b04.pdf",
+        "pages": {
+          "order": 16,
+          "pins": 3,
+          "capacitance": 5
+        }
+      }
+    },
+    {
+      "id": "nexperia:PESD5V0X1BCAL:SOD882",
+      "maker": "nexperia",
+      "mpn": "PESD5V0X1BCAL",
+      "package": "SOD882",
+      "aliases": [],
+      "footprints": [
+        "DFN1006-2"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": true
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        0.85,
+        0.95
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "datasheet-max",
+      "conditions": "1 MHz，0 V，25 °C",
+      "source": {
+        "url": "https://assets.nexperia.com/documents/data-sheet/PESD5V0X1BCAL.pdf",
+        "pages": {
+          "order": 2,
+          "pins": 2,
+          "capacitance": 4
+        }
+      }
+    },
+    {
+      "id": "ti:TPD1E01B04DPLR:DPL",
+      "maker": "ti",
+      "mpn": "TPD1E01B04DPLR",
+      "package": "DPL",
+      "aliases": [],
+      "footprints": [
+        "X2SON-2"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": true
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        0.18,
+        0.2
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "datasheet-max",
+      "conditions": "1 MHz，0 V，25 °C",
+      "source": {
+        "url": "https://www.ti.com/lit/ds/symlink/tpd1e01b04.pdf",
+        "pages": {
+          "order": 16,
+          "pins": 3,
+          "capacitance": 5
+        }
+      }
+    },
+    {
+      "id": "ti:TPD1E05U06DPYR:DPY",
+      "maker": "ti",
+      "mpn": "TPD1E05U06DPYR",
+      "package": "DPY",
+      "aliases": [],
+      "footprints": [
+        "X1SON-2"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": false
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        0.42,
+        0.55
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "estimated",
+      "conditions": "1 MHz，2.5 V，手册典型 0.42 pF",
+      "source": {
+        "url": "https://www.ti.com/lit/ds/symlink/tpd1e05u06.pdf",
+        "pages": {
+          "order": 21,
+          "pins": 3,
+          "capacitance": 7
+        }
+      }
+    },
+    {
+      "id": "ti:TPD1E05U06DYAR:DYA",
+      "maker": "ti",
+      "mpn": "TPD1E05U06DYAR",
+      "package": "DYA",
+      "aliases": [],
+      "footprints": [
+        "SOD-523",
+        "SOT-5X3"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": false
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        0.42,
+        0.55
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "estimated",
+      "conditions": "1 MHz，2.5 V，手册典型 0.42 pF",
+      "source": {
+        "url": "https://www.ti.com/lit/ds/symlink/tpd1e05u06.pdf",
+        "pages": {
+          "order": 21,
+          "pins": 3,
+          "capacitance": 7
+        }
+      }
+    }
+  ]
+}

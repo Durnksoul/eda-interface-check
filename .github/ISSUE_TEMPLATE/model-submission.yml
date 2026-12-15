@@ -1,0 +1,18 @@
+name: 仿真模型投稿 / Simulation model submission
+description: 投稿可公开分享的器件模型及来源 / Share a simulation model and its public sources.
+title: "仿真模型投稿 / Simulation model submission"
+body:
+  - type: textarea
+    id: model
+    attributes:
+      label: 模型 JSON 与投稿标记 / Model JSON and submission marker
+      description: 粘贴扩展生成的预览，或附上导出的 JSON 并粘贴预览首行投稿标记。请保留完整料号及原厂资料页码。 Paste the draft, or attach the exported JSON and include the draft marker on its first line.
+    validations:
+      required: true
+  - type: checkboxes
+    id: permission
+    attributes:
+      label: 公开分享确认 / Permission to share
+      options:
+        - label: 我确认参数可公开分享，来源为公开原厂资料。 I confirm that the model parameters may be shared and its sources are public manufacturer references.
+          required: true
