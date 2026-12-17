@@ -1,8 +1,9 @@
 import { currentBoard, readPcbSnapshot } from './pcb-board.mjs'
 import { hdmiPairs } from './hdmi-layout.mjs'
-import { classifySignals, usb2TypeCPorts } from './signal-nets.mjs'
+import { classifySignals, usb2PortSelection, usb2TypeCPorts } from './signal-nets.mjs'
 import { signalProtocols } from './signal-modes.mjs'
-import { identifyWithFallback } from './ai-models.mjs'
+import { canUseModel, identifyWithModel } from './ai-models.mjs'
+import { dphyOperatingProfile } from './signal-components.mjs'
 
 export const protocolLabels = { hdmi: 'HDMI', ...Object.fromEntries(
   Object.entries(signalProtocols).map(([id, protocol]) => [id, protocol.label])) }
@@ -76,11 +77,12 @@ export function buildSignal(inventory, { protocol, p, n, role, connector }, sour
     const ports = inventory.usb2Ports.filter(port => port.nets.includes(p) || port.nets.includes(n))
     const matching = ports.filter(port => port.nets[0] === p && port.nets[1] === n)
     if (ports.length && !matching.length) throw new Error('Type-C 的 P/N 与 A6/A7 引脚映射不一致。')
-    if (ports.length === 1) {
-      return { ...candidate, typeC: matching[0].ref }
-    }
+    return { ...candidate, ...usb2PortSelection(ports, p, n) }
   }
-  if (protocol !== 'hdmi') return candidate
+  if (protocol !== 'hdmi') {
+    const operatingProfile = dphyOperatingProfile(candidate, inventory.components, inventory.routed)
+    return operatingProfile ? { ...candidate, operatingProfile } : candidate
+  }
 
   const options = source === 'manual' ? possibleHdmiEndpoints(inventory, p, n) :
     inventory.knownHdmi.filter(pair => pair.p === p && pair.n === n)
@@ -172,9 +174,9 @@ export function readIdentifiedSignals(inventory, names, hints, text, source = 'a
   return { candidates: [...unique.values()], skipped }
 }
 
-export function identifyLocalSignals(inventory) {
+export function identifyLocalSignals(inventory, options) {
   if (inventory.routingError) throw new Error(inventory.routingError)
-  const { names, hints, proposals } = identificationInput(inventory)
+  const { names, hints, proposals } = identificationInput(inventory, options)
   const result = readIdentifiedSignals(inventory, names, hints, JSON.stringify({ signals: proposals }), 'local')
   const protocolsByNet = new Map()
   for (const { protocol, nets } of result.candidates) for (const net of nets) {
@@ -209,11 +211,15 @@ export function findSignalsNeedingAi(inventory, localCandidates) {
 
 export async function identifySignals(api, inventory, config, apiKey, { selectedOnly = false, scope } = {}) {
   if (inventory.routingError) throw new Error(inventory.routingError)
+  if (!canUseModel(config, apiKey)) {
+    await currentBoard(api, inventory.board)
+    return { ...identifyLocalSignals(inventory, { selectedOnly, scope }), localOnly: true }
+  }
   const { names, hints, input } = identificationInput(inventory, { selectedOnly, scope })
   if (selectedOnly && !names.length) throw new Error('请先选中有布线的信号。网名无法确认配对时，请选中差分对的两条线。')
   if (!names.length) return { candidates: [], skipped: 0 }
   if (input.length > 96000) throw new Error('当前板的网表超出单次 AI 识别范围，请手动添加需要初筛的信号。')
-  const { model, text, cached } = await identifyWithFallback(api, config, identificationInstructions, input, apiKey)
+  const { model, text, cached } = await identifyWithModel(api, config, identificationInstructions, input, apiKey)
   await currentBoard(api, inventory.board)
   return { ...readIdentifiedSignals(inventory, names, hints, text), model, ...(cached ? { cached: true } : {}) }
 }

@@ -8,6 +8,9 @@ import { pathToFileURL } from 'node:url'
 import { codexBridge, explanationInstructions } from '../src/ai-models.mjs'
 import { decodeSignalRows } from '../src/signal-identification.mjs'
 import { codexRecognitionInstructions, expandCodexRecognition, prepareCodexRecognition } from './codex-recognition.mjs'
+import { lookupPartModel } from './part-model-lookup.mjs'
+import { fetchPartEvidence } from './part-model-source.mjs'
+import { partEvidenceInstructions, seriesInstructions, validateEvidenceJob } from '../src/part-model-evidence.mjs'
 
 const host = '127.0.0.1'
 const port = 33784
@@ -97,7 +100,8 @@ export function codexRuntime(binary) {
       args.push('-')
       try {
         const recognition = task === 'identify' ? prepareCodexRecognition(JSON.parse(input)) : null
-        const instructions = recognition ? codexRecognitionInstructions : explanationInstructions
+        const instructions = task === 'part-model' ? (JSON.parse(input).unit ? seriesInstructions : partEvidenceInstructions) :
+          recognition ? codexRecognitionInstructions : explanationInstructions
         const prompt = instructions + '\n仅根据下文提供的数据作答。不要调用工具。\n数据 JSON\n' + (recognition?.input ?? input)
         const answer = readCodexAnswer(await command(binary, args, { cwd, input: prompt, timeoutMs: codexBridge.timeoutMs }))
         if (!recognition) return answer
@@ -128,7 +132,7 @@ async function requestJson(request) {
 
 function verifyInput(value) {
   const { task, input, model } = value ?? {}
-  if (!['identify', 'explain'].includes(task) || typeof model !== 'string' || !modelPattern.test(model) ||
+  if (!['identify', 'explain', 'part-model'].includes(task) || typeof model !== 'string' || !modelPattern.test(model) ||
       typeof input !== 'string' || !input || input.length > 96000) {
     throw fail(400, '请提供有效的识别任务、模型名称和 PCB 数据。')
   }
@@ -138,11 +142,13 @@ function verifyInput(value) {
   if (task === 'identify' && !['nets', 'components', 'namingHints'].every(key => Array.isArray(data[key]))) {
     throw fail(400, '缺少 PCB 已布线网名或网表数据。')
   }
+  if (task === 'part-model' && !validateEvidenceJob(data)) throw fail(400, '器件证据格式无效。')
   return { task, input, model }
 }
 
-export function createCodexBridge(runtime) {
+export function createCodexBridge(runtime, lookup = lookupPartModel, fetchEvidence = fetchPartEvidence) {
   let busy = false
+  let readingPartSource = false
   const resolvedSignals = new Map()
   const server = createServer(async (request, response) => {
     function send(status, value) {
@@ -173,6 +179,23 @@ export function createCodexBridge(runtime) {
         throw fail(403, '此端口仅接受本机 PCB 信号仿真扩展的请求。')
       }
       const endpoint = request.method + ' ' + request.url
+      if (endpoint === 'POST /v1/part-source') {
+        if (readingPartSource) throw fail(409, '原厂资料正在读取。')
+        readingPartSource = true
+        try { return send(200, await fetchEvidence(await requestJson(request))) }
+        finally { readingPartSource = false }
+      }
+      if (endpoint === 'POST /v1/part-model') {
+        const { partNumber } = await requestJson(request) ?? {}
+        if (typeof partNumber !== 'string' || !/^[A-Z0-9]{1,40}$/.test(partNumber)) {
+          throw fail(400, '缺有效的完整原厂料号。')
+        }
+        let model
+        try { model = await lookup(partNumber) }
+        catch { throw fail(502, '原厂资料暂时无法读取。') }
+        if (!model) throw fail(404, '原厂料号、封装或资料格式未通过核对。')
+        return send(200, model)
+      }
       if (endpoint === 'GET /v1/status') return send(200, await runtime.status())
       if (endpoint === 'POST /v1/login') {
         await requestJson(request)

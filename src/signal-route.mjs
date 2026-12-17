@@ -1,4 +1,4 @@
-import { esdModel, shuntPart } from './signal-components.mjs'
+import { esdModel, isGroundNet, shuntPart } from './signal-components.mjs'
 
 export const MIL = 0.0254
 export const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
@@ -28,7 +28,7 @@ function padContains(pad, point, center, width) {
   return false
 }
 
-export function readCopperPath(side, refs, parts, sink) {
+export function readCopperGraph(side, refs, parts, sink, partModels) {
   const nodes = [], tracks = [], viaNodes = []
   function nodeAt(layer, point) {
     if (![1, 2].includes(layer)) throw new Error('当前初筛仅建模顶层和底层走线。')
@@ -69,12 +69,19 @@ export function readCopperPath(side, refs, parts, sink) {
     if (hit.f > 0 && hit.f < 1 && distance(hit.point, node.point) < tolerance) track.split.push({ f: hit.f, node })
   }
   const extra = new Set()
+  const unmodeledPads = []
   for (const pad of side.pads) {
     const ref = refs[pad.parentId] || ''
     const pin = String(pad.num ?? '')
     const model = parts.get(ref)
     const load = shuntPart(model, side.net, pin)
-    const esd = esdModel(model)
+    const stored = partModels?.get(ref)
+    const protection = stored?.series ? undefined : stored ?? esdModel(model)
+    const esd = !protection?.activePins || protection.activePins.includes(pin) ? protection : undefined
+    const flowThrough = protection?.flowThroughPins?.includes(pin)
+    const missingShunt = !protection && /^D\d+$/i.test(ref) && model?.pins.length === 2 &&
+      model.pins.some(item => item.net === side.net && String(item.number) === pin) &&
+      model.pins.some(item => String(item.number) !== pin && isGroundNet(item.net))
     const center = [pad.center?.x, pad.center?.y]
     let best
     if (center.every(Number.isFinite)) for (const track of tracks) {
@@ -85,13 +92,19 @@ export function readCopperPath(side, refs, parts, sink) {
     }
     if (!best) {
       extra.add(ref || '未识别焊盘')
+      unmodeledPads.push({ ref, pin, net: side.net, reason: 'unlocated' })
       continue
     }
     const { hit, track } = best
     const node = nodeAt(track.a.layer, hit.point)
     if (node !== track.a && node !== track.b) track.split.push({ f: hit.f, node })
-    const open = sink?.ref === ref && sink.openPin === pin
-    node.pads.push({ ref, pin, layer: node.layer, load, esd, open })
+    const open = sink?.ref === ref && sink.openPin === pin ||
+      sink?.openPins?.some(other => other.ref === ref && other.pin === pin)
+    if (missingShunt && !open) {
+      extra.add(ref)
+      unmodeledPads.push({ ref, pin, net: side.net, reason: 'model' })
+    }
+    node.pads.push({ ref, pin, layer: node.layer, load, esd, open, flowThrough, missingShunt })
   }
   for (const { a, b, width, split } of tracks) {
     let from = a
@@ -107,12 +120,17 @@ export function readCopperPath(side, refs, parts, sink) {
     if (nearest) join(nearest, via, { width: nearest.edges[0].width })
   }
   const live = nodes.filter(node => node.edges.length)
+  return { nodes: live, extra, unmodeledPads }
+}
+
+export function readCopperPath(side, refs, parts, sink, partModels) {
+  const { nodes: live, extra, unmodeledPads } = readCopperGraph(side, refs, parts, sink, partModels)
   if (sink?.openPin && !live.some(node => node.pads.some(pad => pad.open))) {
     throw new Error(`${side.net} 找不到已接入铜线的 Type-C 悬空焊盘 ${sink.ref}:${sink.openPin}。`)
   }
-  const terminals = live.flatMap(node => node.pads.filter(pad => pad.ref && !pad.load && !pad.esd && !pad.open &&
+  const terminals = live.flatMap(node => node.pads.filter(pad => pad.ref && !pad.load && !pad.esd && !pad.open && !pad.flowThrough && !pad.missingShunt &&
     (node.edges.length === 1 || sink?.ref === pad.ref && sink.pin === pad.pin)).map(pad => ({ node, pad })))
-  if (terminals.length !== 2) throw new Error(`${side.net} 无法对应到两个端点焊盘（找到 ${terminals.length} 个）。`)
+  if (terminals.length !== 2) throw new CopperNetworkError(`${side.net} 无法对应到两个端点焊盘（找到 ${terminals.length} 个）。`)
   if (sink) {
     const i = terminals.findIndex(({ pad }) => pad.ref === sink.ref && pad.pin === sink.pin)
     if (i < 0) throw new Error(`${side.net} 找不到接口焊盘 ${sink.ref}:${sink.pin}。`)
@@ -125,7 +143,7 @@ export function readCopperPath(side, refs, parts, sink) {
     for (const edge of queue[i].edges) {
       if (edge === visited.get(queue[i])) continue
       const next = neighbor(edge, queue[i])
-      if (visited.has(next)) throw new Error(`${side.net} 含铜线环路，无法还原为可计算的通道。`)
+      if (visited.has(next)) throw new CopperNetworkError(`${side.net} 含闭合铜线支路。`)
       visited.set(next, edge)
       queue.push(next)
     }
@@ -140,9 +158,12 @@ export function readCopperPath(side, refs, parts, sink) {
   path.reverse()
   for (const node of path) {
     for (const pad of node.pads) {
-      if (pad === from.pad || pad === to.pad) continue
+      if (pad === from.pad || pad === to.pad || pad.flowThrough || pad.missingShunt) continue
       if (pad.esd || pad.load || pad.open) node.marks.push({ ref: pad.ref, pin: pad.pin, open: pad.open, esd: pad.esd, load: pad.load, lines: [] })
-      else extra.add(pad.ref || '未识别焊盘')
+      else {
+        extra.add(pad.ref || '未识别焊盘')
+        unmodeledPads.push({ ref: pad.ref, pin: pad.pin, net: side.net, reason: 'model' })
+      }
     }
     for (const edge of node.edges) {
       if (pathEdges.has(edge)) continue
@@ -154,8 +175,10 @@ export function readCopperPath(side, refs, parts, sink) {
     return edge.via ? { via: edge.via } : { layer: edge.layer, length: edge.length, width: edge.width,
       a: start.point, b: end.point, startMarks: start.marks, endMarks: end.marks }
   })
-  return { terminals: terminals.map(item => item.pad), steps, extra: [...extra] }
+  return { terminals: terminals.map(item => item.pad), steps, extra: [...extra], unmodeledPads }
 }
+
+export class CopperNetworkError extends Error {}
 
 function readStub(start, first, net, allowConnectorVia) {
   const lines = []
@@ -163,16 +186,17 @@ function readStub(start, first, net, allowConnectorVia) {
   while (edge) {
     const end = neighbor(edge, node)
     if (edge.via) {
-      if (!allowConnectorVia) throw new Error(`${net} 的支线含换层过孔，缺少支线模型。`)
+      if (!allowConnectorVia) throw new CopperNetworkError(`${net} 的支线含换层过孔。`)
       lines.push({ via: edge.via, fromLayer: node.layer, toLayer: end.layer })
     } else lines.push({ layer: edge.layer, a: node.point, b: end.point, width: edge.width, length: edge.length })
     const next = end.edges.filter(item => item !== edge)
-    if (next.length > 1 || next.length && end.pads.length || end.pads.length > 1 ||
-        end.pads.some(pad => !pad.esd && !pad.load && !pad.open)) {
-      throw new Error(`${net} 的支线有多级分叉或未知终端，缺少对应模型。`)
+    const terminalPads = end.pads.filter(pad => !pad.flowThrough)
+    if (next.length > 1 || next.length && terminalPads.length || terminalPads.length > 1 ||
+        terminalPads.some(pad => !pad.esd && !pad.load && !pad.open && !pad.missingShunt)) {
+      throw new CopperNetworkError(`${net} 的支线有多级分叉或未知终端。`)
     }
     if (!next.length) {
-      const [pad] = end.pads
+      const [pad] = terminalPads
       if (lines.some(line => line.via) && !pad?.open) throw new Error(`${net} 的换层支线无法对应到 Type-C 未使用焊盘。`)
       return { ref: pad?.ref ?? null, pin: pad?.pin, open: pad?.open, esd: pad?.esd, load: pad?.load, lines }
     }

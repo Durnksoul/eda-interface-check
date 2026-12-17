@@ -20,3 +20,7 @@ export function openSignals() {
 export function openModelSettings() {
   return openPanel('/iframe/ai-models.html', 'ai-model-settings', 'AI 模型与 API')
 }
+
+export function openModelLibrary() {
+  return openPanel('/iframe/model-library.html', 'simulation-model-library', '仿真模型库')
+}

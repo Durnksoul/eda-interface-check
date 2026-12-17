@@ -1,9 +1,11 @@
 import { codexBridge, getModelConfig, usesApiKey } from './ai-models.mjs'
 import { hdmiPairs } from './hdmi-layout.mjs'
-import { setHdmiSelection } from './hdmi-app.mjs'
+import { channelModelsForRun, setChannelModelScope, setChannelModelBusy } from './channel-model-app.mjs'
+import { setHdmiSelection, invalidateHdmiReport } from './hdmi-app.mjs'
 import { readSignalLayout } from './signal-layout.mjs'
 import { resolveSignalMode, signalModes } from './signal-modes.mjs'
-import { signalVerdicts, simulateSignal } from './signal-channel.mjs'
+import { signalAnalysisFailure, simulateSignal } from './signal-channel.mjs'
+import { clearPartModelReport, showPartModelReport } from './part-model-app.mjs'
 import { buildSignal, findSignalsNeedingAi, identifyLocalSignals, identifySignals, loadSignalInventory, possibleHdmiEndpoints, protocolLabels,
   signalKey } from './signal-identification.mjs'
 
@@ -20,15 +22,18 @@ let remoteConfig, pendingKeyScope
 let foregroundBusy = false
 let identifying = false
 const format = (value, unit, decimals = 2) => Number.isFinite(value) ? `${value.toFixed(decimals)} ${unit}` : '未确认'
+const modeledVerdict = (side, value) => side.usesExternalModels ? value.replace('板内', '含外接模型的通道') : value
 const orientationLabel = side => side + ' 组插向'
 const orientationVerdict = side => orientationLabel(side.orientation) + ' ' + side.verdict
 const findingsFor = side => [...side.limits, ...side.problems, ...(side.conditions ?? [])]
+const dphyPcbVerdicts = { works: '板内达到初筛门限', fails: '板内未达到初筛门限', conditional: '板内余量偏小', unknown: '板内模型有缺项' }
 const candidates = () => [...new Map([...localCandidates, ...aiCandidates, ...manualCandidates]
   .map(item => [signalKey(item), item])).values()]
 const activeCandidate = () => candidates().find(item => signalKey(item) === signal.value)
 
 function busy(value) {
   foregroundBusy = value
+  setChannelModelBusy(value)
   get('reload').disabled = value || identifying
   get('signal-fields').disabled = value || !candidates().length
   get('manual-fields').disabled = value || !snapshot
@@ -50,6 +55,7 @@ function identificationStatus(text, error = false) {
 
 function clear() {
   result = null
+  clearPartModelReport()
   get('report').hidden = true
   get('mode-comparison').hidden = true
 }
@@ -83,6 +89,11 @@ function showCandidates(preferred, previousCandidate) {
 
 function updateSignal(keepMode = mode.value) {
   const item = activeCandidate()
+  const refs = item ? snapshot.components.filter(part => part.pins.some(pin => item.nets.includes(pin.net))).map(part => part.ref) : []
+  setChannelModelScope(item ? JSON.stringify([snapshot.board.uuid, signalKey(item)]) : undefined, refs, () => {
+    clear()
+    invalidateHdmiReport()
+  })
   get('generic-controls').hidden = !item || item.protocol === 'hdmi'
   get('hdmi-panel').hidden = !item?.pair
   if (item?.pair) {
@@ -91,10 +102,10 @@ function updateSignal(keepMode = mode.value) {
       pair.lane !== item.pair.lane)
     setHdmiSelection({ ...snapshot, pairs: [item.pair, ...portPairs] }, item.pair, busy)
   } else setHdmiSelection()
-  const presets = signalModes(item?.protocol, item?.role)
+  const presets = signalModes(item?.protocol, item?.role, item?.operatingProfile)
   mode.replaceChildren(...presets.map(item => option(item.id, item.label)))
   if (presets.length) mode.value = presets.some(item => item.id === keepMode) ?
-    keepMode : resolveSignalMode(item.protocol, undefined, item.role).id
+    keepMode : resolveSignalMode(item.protocol, undefined, item.role, item.operatingProfile).id
   updateMode()
 }
 
@@ -105,7 +116,7 @@ function updateMode() {
     get('mode-note').textContent = selected?.reserved ? '当前信号的布线或端点不完整。' : ''
     return
   }
-  const resolved = resolveSignalMode(protocol.value, mode.value, selected.role)
+  const resolved = resolveSignalMode(protocol.value, mode.value, selected.role, selected.operatingProfile)
   const timing = `评估频点 ${Number(resolved.frequencyMHz.toFixed(3))} MHz。`
   const note = selected?.reserved ? ' 当前网络可能仅有引脚预留。' : ''
   const lanes = resolved.lanes ? ` 此档位需要 ${resolved.lanes} 条数据通道，本次检查一条。` : ''
@@ -157,7 +168,10 @@ async function refresh() {
     status(localCandidates.length ? `本地识别已列出 ${localCandidates.length} 条候选，可直接选择档位初筛。` :
       '本地规则未找到可核对的候选。')
     const config = await getModelConfig(eda)
-    if (config.provider === 'off') return
+    if (config.provider === 'off') {
+      identificationStatus('使用板内规则识别。')
+      return
+    }
     const codex = config.provider === 'codex'
     const requiresKey = usesApiKey(config.provider)
     remoteConfig = config
@@ -166,8 +180,7 @@ async function refresh() {
     get('identify-run').textContent = codex ? '用 Codex 复核整板' : '用所选 AI 复核整板'
     get('identify-destination').textContent = codex ?
       '本地无法确认的候选会自动交给 Codex。本次只测一组时，可先在 PCB 上选线再打开面板。' :
-      requiresKey ? `可将识别范围内的网名、位号、型号和引脚关系发送给 ${new URL(config.base).host} 的 ${config.model}。` :
-        '本地规则无法确认的候选会自动交给所选本机模型。'
+      `填入 API Key 后，将识别范围内的网名、位号、型号和引脚关系发送给 ${new URL(config.base).host} 的 ${config.model}。`
     get('identify-remote').hidden = false
     const scope = findSignalsNeedingAi(snapshot, localCandidates)
     if (scope.length && !requiresKey) void runIdentification(config, '', { scope })
@@ -187,6 +200,10 @@ async function refresh() {
 async function runIdentification(config, credential, { selectedOnly = false, scope } = {}) {
   const current = snapshot
   if (!current || identifying) return
+  if (usesApiKey(config.provider) && !credential.trim()) {
+    identificationStatus('未填写 API Key，继续使用板内规则识别。')
+    return
+  }
   let deadline
   identifying = true
   busy(foregroundBusy)
@@ -201,6 +218,10 @@ async function runIdentification(config, credential, { selectedOnly = false, sco
       }),
     ])
     if (snapshot !== current) return
+    if (detected.localOnly) {
+      identificationStatus('使用板内规则识别。')
+      return
+    }
     const previous = activeCandidate()
     const localKeys = new Set(localCandidates.map(signalKey))
     const additions = scope ? detected.candidates.filter(item => !localKeys.has(signalKey(item))) : detected.candidates
@@ -242,31 +263,33 @@ function updateManualFields() {
 }
 
 async function analyze(event) {
-  event.preventDefault()
+  event?.preventDefault()
   if (!snapshot) return
   const candidate = activeCandidate()
   if (!candidate || candidate.protocol === 'hdmi') return
-  const timing = resolveSignalMode(candidate.protocol, mode.value, candidate.role)
+  const timing = resolveSignalMode(candidate.protocol, mode.value, candidate.role, candidate.operatingProfile)
   busy(true)
   clear()
   status('正在还原走线并计算通道…')
   try {
-    const layout = await readSignalLayout(eda, { ...snapshot, candidates: [candidate] }, candidate)
-    result = simulateSignal(layout, candidate, timing)
+    const layout = await readSignalLayout(eda, { ...snapshot, candidates: [candidate] }, candidate, undefined,
+      { usbHigh: candidate.protocol === 'usb2' && timing.id === 'high' })
+    result = simulateSignal(layout, candidate, timing, true, channelModelsForRun())
   } catch (error) {
-    result = { verdict: signalVerdicts.unknown, limits: [String(error?.message || error)], problems: [] }
+    result = signalAnalysisFailure(error, candidate, timing, snapshot.components)
   } finally {
     busy(false)
     status('')
   }
   render(candidate, timing)
+  showPartModelReport(snapshot, [result], analyze, busy)
 }
 
 async function compareModes() {
   const candidate = activeCandidate()
   if (!snapshot || !candidate || candidate.protocol === 'hdmi') return
-  const modes = signalModes(candidate.protocol, candidate.role).map(item =>
-    resolveSignalMode(candidate.protocol, item.id, candidate.role))
+  const modes = signalModes(candidate.protocol, candidate.role, candidate.operatingProfile).map(item =>
+    resolveSignalMode(candidate.protocol, item.id, candidate.role, candidate.operatingProfile))
   busy(true)
   clear()
   status('正在读取走线、回流和器件…')
@@ -274,9 +297,10 @@ async function compareModes() {
   table.replaceChildren()
   get('mode-comparison-signal').textContent = signalLabel(candidate)
   try {
-    let layout, reason
-    try { layout = await readSignalLayout(eda, { ...snapshot, candidates: [candidate] }, candidate) }
-    catch (error) { reason = String(error?.message || error) }
+    let layout, reason, firstAnswer
+    try { layout = await readSignalLayout(eda, { ...snapshot, candidates: [candidate] }, candidate, undefined,
+      { usbHigh: candidate.protocol === 'usb2' }) }
+    catch (error) { reason = error }
     get('mode-comparison').hidden = false
     for (const timing of modes) {
       status('正在计算 ' + timing.label + '…')
@@ -284,8 +308,9 @@ async function compareModes() {
       const row = table.insertRow()
       row.insertCell().textContent = timing.label
       try {
-        if (!layout) throw new Error(reason)
-        const answer = simulateSignal(layout, candidate, timing, false)
+        if (!layout) throw reason
+        const answer = simulateSignal(layout, candidate, timing, false, channelModelsForRun())
+        firstAnswer ??= answer
         row.insertCell().textContent = answer.verdict
         const cell = row.insertCell()
         for (const side of answer.orientations ?? [answer]) {
@@ -294,11 +319,21 @@ async function compareModes() {
           const summary = document.createElement('div')
           const measured = Number.isFinite(side.lossDb)
           const resultText = side.orientation ? orientationVerdict(side) : ''
-          const eyeWidth = side.eye ? Math.min(side.eye.width, side.cases.stress.reverseEye?.width ?? side.eye.width) : null
-          summary.textContent = [resultText, measured ? '保守插损 ' + format(side.lossDb, 'dB') : '',
-            eyeWidth === null ? '' : '最小眼宽 ' + format(eyeWidth, 'UI')].filter(Boolean).join(' · ')
+          const mesh = side.usbReturn?.boardMesh
+          const eyeWidth = mesh ? Math.min(...mesh.checks.map(item => item.width)) :
+            side.eye ? Math.min(side.eye.width, side.cases.stress.reverseEye?.width ?? side.eye.width) : null
+          const loss = mesh ? Math.max(...mesh.checks.map(item => item.lossDb)) : side.lossDb
+          summary.textContent = [resultText, measured ? '保守插损 ' + format(loss, 'dB') : '',
+            eyeWidth === null ? '' : '最小眼宽 ' + format(eyeWidth, 'UI'),
+            side.dphy ? modeledVerdict(side, dphyPcbVerdicts[side.dphy.pcbDecision]) : '',
+            side.dphy && measured ? 'P/N 时延差 ' + format(side.skewPs, 'ps') : ''].filter(Boolean).join(' · ')
           if (summary.textContent) block.append(summary)
-          const reasons = findingsFor(side)
+          if (side.dphy?.reason) {
+            const why = document.createElement('div')
+            why.textContent = side.dphy.reason
+            block.append(why)
+          }
+          const reasons = findingsFor(side).filter(text => !side.dphy?.reason.includes(text))
           if (reasons.length) {
             const details = document.createElement('details')
             const title = document.createElement('summary')
@@ -315,11 +350,14 @@ async function compareModes() {
           cell.append(block)
         }
       } catch (error) {
-        row.insertCell().textContent = signalVerdicts.unknown
-        row.insertCell().textContent = String(error?.message || error)
+        const failure = signalAnalysisFailure(error, candidate, timing, snapshot.components)
+        firstAnswer ??= failure
+        row.insertCell().textContent = failure.verdict
+        row.insertCell().textContent = failure.dphy?.reason || failure.detail
       }
     }
     status('已完成各档位的板内初筛。')
+    showPartModelReport(snapshot, [firstAnswer], compareModes, busy)
   } finally { busy(false) }
 }
 
@@ -327,12 +365,19 @@ function render(candidate, timing) {
   const measured = Number.isFinite(result.lengthMm)
   get('report').hidden = false
   get('verdict').textContent = result.verdict
+  const mesh = result.usbReturn?.boardMesh
+  const reason = result.dphy?.reason ?? (mesh?.complete ? '已按 PCB 铜形、过孔及去耦计算回流并计入眼图。' :
+    timing.id === 'high' && candidate.protocol === 'usb2' && result.decision === 'unknown' ? result.limits[0] ?? '' : '')
+  get('signal-primary-reason').textContent = reason
+  get('signal-primary-reason').hidden = !reason
   const ends = measured ? ` · ${result.endpoints.map(items => items.join(' / ')).join(' ↔ ')}` : ''
   const displayed = measured && result.displayOrientation ? ' · 下表采用 ' + orientationLabel(result.displayOrientation) : ''
   get('route').textContent = timing.label + ' · ' + candidate.nets.join(' / ') + ends + displayed
   const metrics = measured ? [
     ['走线长度', result.nLengthMm === null ? format(result.lengthMm, 'mm') :
       'P ' + format(result.pLengthMm, 'mm') + ' / N ' + format(result.nLengthMm, 'mm')],
+    ...(result.topology ? [['支路拓扑', result.topology.map(leg =>
+      `${leg.net} · ${leg.junctions} 个分支点 · ${leg.loops} 个闭合环路 · ${leg.inactiveContacts.length} 个开路触点`).join(' / ')]] : []),
     ['过孔换层次数（每线）', String(result.viaCount)],
     ...(result.series.length ? [['串联器件', result.series.map(item => item.ref).join('、')]] : []),
     ['最长均匀段阻抗', format(result.impedanceOhms, 'Ω') + ` / 目标 ${result.targetOhms} Ω`],
@@ -344,7 +389,11 @@ function render(candidate, timing) {
       `${item.viaCount ? ' · ' + item.viaCount + ' 个换层过孔' : ''}` +
       `${item.capacitancePf ? ' · ' + format(item.capacitancePf, 'pF') : ''}（距输入 ${format(item.at, 'mm')}）`).join('；')]] : []),
     ['传播时延', format(result.delayPs, 'ps')],
-    ...(result.usbReturn ? [['估算往返时延 / 最快边沿', format(result.usbReturn.roundTripPs, 'ps', 0) +
+    ...(result.dphy ? [['板内走线初筛', dphyPcbVerdicts[result.dphy.pcbDecision]],
+      ['P/N 长差', format(result.dphy.pairLengthMismatchMm, 'mm', 3)]] : []),
+    ...(result.dphy?.endpoints ?? []).filter(item => Number.isFinite(item.maxLaneMbps)).map(item =>
+      ['端点速率上限', `${item.ref} ${item.model} · ${item.maxLaneMbps / 1000} Gb/s/通道`]),
+    ...(result.usbReturn && !mesh ? [['估算往返时延 / 最快边沿', format(result.usbReturn.roundTripPs, 'ps', 0) +
       ' / ' + format(result.usbReturn.edgePs, 'ps', 0)]] : []),
     ...(result.skewPs === null ? [] : [['P/N 时延差', format(result.skewPs, 'ps')]]),
     ['评估频点插入损耗 / 反射', format(result.lossDb, 'dB') + ' / ' + format(result.reflectionDb, 'dB')],
@@ -366,23 +415,26 @@ function render(candidate, timing) {
     const branches = side.loading?.filter(item => item.pin) ?? []
     const open = branches.map(item => `${item.pin} 开路 ${format(item.lengthMm, 'mm')}（${item.viaCount} 个换层过孔）`)
     return [orientationVerdict(side) + '。' + (open.length ? open.join('、') + '。' : ''), ...findingsFor(side)]
-  }) : findingsFor(result)
+  }) : findingsFor(result).filter(text => !reason.includes(text))
   get('findings').replaceChildren(...findings.map(text => {
     const item = document.createElement('li')
     item.textContent = text
     return item
   }))
   const notes = [
-    '结论只针对选中 PCB 路径和档位。收发器、线缆和协议工作状态需另行验证。',
-    ...(candidate.protocol === 'rgmii' ? ['RGMII 使用假定驱动与接收负载。固件设置需按列出的条件确认。'] : []),
-    ...(candidate.protocol === 'ethernet' ? ['MDI 只评估当前 PCB 铜线段。磁性器件、网线和复杂线码未纳入。'] : []),
+    result.usesExternalModels ? '结论覆盖选中 PCB 路径、已载入的通道模型和当前档位。' :
+      '结论只针对选中 PCB 路径和档位。收发器、线缆和协议工作状态需另行验证。',
+    ...(result.topology ? ['分支网络的长度、传播时延与沿程阻抗采用最短铜线路径。频响和眼图计算包含所有支路。'] : []),
+    ...(candidate.protocol === 'rgmii' ? [result.usesExternalModels ? 'RGMII 固件设置需按列出的条件确认。' : 'RGMII 使用假定驱动与接收负载。固件设置需按列出的条件确认。'] : []),
+    ...(candidate.protocol === 'ethernet' ? [result.usesExternalModels ? 'MDI 按报告列出的模型范围评估。' : 'MDI 只评估当前 PCB 铜线段。磁性器件、网线和复杂线码未纳入。'] : []),
     ...(candidate.protocol === 'dphy' ? ['D-PHY 只估算 HS 差分传输。LP 状态和数据相对时钟的时序需另行验证。'] : []),
   ]
   get('scope').textContent = notes.join(' ')
   get('plots').hidden = !measured
   if (measured) {
-    get('chart-orientation-field').hidden = !result.alternatePlot
-    chartOrientation.replaceChildren(...[result.displayOrientation, result.alternatePlot?.orientation].filter(Boolean)
+    const alternates = result.alternatePlots ?? (result.alternatePlot ? [result.alternatePlot] : [])
+    get('chart-orientation-field').hidden = !alternates.length
+    chartOrientation.replaceChildren(...[result.displayOrientation, ...alternates.map(item => item.orientation)].filter(Boolean)
       .sort().map(side => option(side, orientationLabel(side))))
     chartOrientation.value = result.displayOrientation ?? ''
     kind.replaceChildren(...[
@@ -396,7 +448,8 @@ function render(candidate, timing) {
 
 function draw() {
   if (!result?.sweep || get('plots').hidden) return
-  const plot = result.alternatePlot && chartOrientation.value === result.alternatePlot.orientation ? result.alternatePlot : result
+  const alternates = result.alternatePlots ?? (result.alternatePlot ? [result.alternatePlot] : [])
+  const plot = alternates.find(item => item.orientation === chartOrientation.value) ?? result
   const hints = {
     eye: `横轴为 2 UI。纵轴为归一化摆幅，假设驱动上升沿 ${format(plot.risePs, 'ps', 0)}。`,
     z: `横轴为走线距离 0–${format(plot.lengthMm, 'mm')}。空白处缺少确认的参考地。`,

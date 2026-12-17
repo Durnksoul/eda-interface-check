@@ -4,8 +4,9 @@ import { hdmiComparisonModes, hdmiPortDecision, resolveHdmiMode, tmdsUnavailable
 import { loadSignalNets } from '../src/signal-nets.mjs'
 import { readSignalLayout } from '../src/signal-layout.mjs'
 import { resolveSignalMode, signalModes, signalProtocols } from '../src/signal-modes.mjs'
-import { signalVerdicts, simulateSignal } from '../src/signal-channel.mjs'
+import { signalAnalysisFailure, signalVerdicts, simulateSignal } from '../src/signal-channel.mjs'
 import { loadSignalInventory, identificationInput, readIdentifiedSignals } from '../src/signal-identification.mjs'
+import { hdmiEndpoint, hdmiEndpointCheck, hdmiEndpointVerdict } from '../src/hdmi-endpoints.mjs'
 
 function assertBoard(snapshot, boardId) {
   if (boardId !== undefined && boardId !== snapshot.board.uuid) {
@@ -51,14 +52,15 @@ function summarizeChannel({ result, layout, pair }, plotData) {
     eyeWidthUi: value.eye?.width,
   }]))
   const sections = result.cases.typical.order.filter(section => Number.isFinite(section.ohms))
-  const longest = sections.reduce((best, section) => (!best || section.length > best.length ? section : best), null)
   return {
     lane: pair.lane, connector: pair.connector, source: layout.source, p: pair.p, n: pair.n,
     decision: result.decision, verdict: result.verdict, upperLossMHz: result.upperLossMHz, cases,
+    pcbDecision: result.pcbDecision, endpointCheck: result.endpointCheck, usesExternalModels: result.usesExternalModels,
     referencedSpans: result.summary,
     returnPath: result.coverage, loading: result.loading, conditions: result.conditions, limits: result.limits,
+    unmodeledPads: result.unmodeledPads, failedChecks: result.failedChecks,
     layerChangesPerTrace: layout.vias.length,
-    longestImpedanceSection: longest ? { lengthMm: longest.length, ohms: longest.ohms, layer: longest.layer } : null,
+    longestImpedanceSection: result.longestImpedanceSection,
     ...(plotData ? { plotData: {
       stressSweep: result.cases.stress.sweep,
       stressEye: result.cases.stress.eye?.traces.filter((_, i) => i % 5 === 0),
@@ -91,8 +93,10 @@ export async function run(api, args) {
   }
   const candidates = snapshot.pairs.filter(pair => pair.connector === args.connector)
   if (!candidates.length) throw new Error(`No HDMI connector ${args.connector} was found on the active PCB.`)
+  if (args.channelModels && args.lane === 'ALL') throw new Error('使用外接模型时，请明确指定一个 HDMI lane。')
   const modes = args.mode === 'ALL' ? hdmiComparisonModes() : [resolveHdmiMode(args.mode)]
-  const scope = 'PCB-only HDMI TMDS screening, simulated, no hardware measurement'
+  const scope = args.channelModels ? 'HDMI TMDS screening with user-supplied channel models, simulated' :
+    'PCB-only HDMI TMDS screening, simulated, no hardware measurement'
   const lanes = args.lane === 'ALL' ? ['CLK', 'D0', 'D1', 'D2'] : [args.lane]
   let geometry
   const ready = modes.some(mode => mode.supported) ? await Promise.all(lanes.map(async lane => {
@@ -103,7 +107,7 @@ export async function run(api, args) {
       const layout = await readHdmiLayout(api, snapshot, pair, geometry)
       return { lane, pair, layout }
     } catch (error) {
-      return { lane, detail: String(error?.message || error) }
+      return { lane, pair, detail: String(error?.message || error) }
     }
   })) : []
   const results = modes.map(mode => {
@@ -112,12 +116,17 @@ export async function run(api, args) {
     const channels = ready.map(({ lane, pair, layout, detail }) => {
       try {
         if (!layout) throw new Error(detail)
-        const result = simulateHdmi(layout, lane, mode, plotData)
+        const result = simulateHdmi(layout, lane, mode, plotData, args.channelModels)
         return summarizeChannel({ result, layout, pair }, plotData)
-      } catch (error) { return { lane, decision: 'unknown', detail: String(error?.message || error) } }
+      } catch (error) {
+        const endpointCheck = pair && hdmiEndpointCheck(hdmiEndpoint(snapshot.components, pair), mode)
+        return { lane, decision: endpointCheck?.decision === 'fails' ? 'fails' : 'unknown',
+          pcbDecision: 'unknown', detail: String(error?.message || error), endpointCheck }
+      }
     })
     const decision = channels.length === 1 ? channels[0].decision : hdmiPortDecision(channels)
-    return { mode, decision, channels, verdict: signalVerdicts[decision] }
+    return { mode, decision, channels, verdict: channels.some(item => item.endpointCheck?.decision === 'fails') ?
+      hdmiEndpointVerdict : signalVerdicts[decision] }
   })
   return { board, scope, ...(args.mode === 'ALL' ? { modes: results } : results[0]) }
 }
@@ -127,7 +136,8 @@ async function runSignal(api, args) {
   const snapshot = identified ? await identificationBoard(api, args.boardId) : await loadSignalNets(api)
   assertBoard(snapshot, args.boardId)
   const board = { name: snapshot.board.name, id: snapshot.board.uuid }
-  const scope = 'PCB-only, per-route signal-integrity screening, simulated, no compliance or hardware validation'
+  const scope = args.channelModels ? 'Signal-integrity screening with user-supplied channel models, simulated' :
+    'PCB-only, per-route signal-integrity screening, simulated, no compliance or hardware validation'
   if (args.operation === 'signals') {
     if (args.protocol !== undefined && !Object.hasOwn(signalProtocols, args.protocol)) throw new Error('Unknown protocol.')
     return { board, candidates: snapshot.candidates.filter(item => !args.protocol || args.protocol === item.protocol),
@@ -138,19 +148,19 @@ async function runSignal(api, args) {
   if (!candidate) throw new Error(identified ? '所选网络未通过当前 PCB 的布线和端点核对。' :
     'Pass the protocol and signal (candidate id) returned by the signals operation.')
   if (candidate.protocol === 'hdmi') throw new Error('HDMI 请使用 analyze，传入已核对的 connector 和 lane。')
-  const modes = args.mode === 'ALL' ? signalModes(candidate.protocol, candidate.role).map(item =>
-    resolveSignalMode(candidate.protocol, item.id, candidate.role)) : [resolveSignalMode(candidate.protocol, args.mode, candidate.role)]
+  const modes = args.mode === 'ALL' ? signalModes(candidate.protocol, candidate.role, candidate.operatingProfile).map(item =>
+    resolveSignalMode(candidate.protocol, item.id, candidate.role, candidate.operatingProfile)) :
+    [resolveSignalMode(candidate.protocol, args.mode, candidate.role, candidate.operatingProfile)]
   let layout, layoutError
   try {
-    layout = await readSignalLayout(api, identified ? { ...snapshot, candidates } : snapshot, candidate)
+    layout = await readSignalLayout(api, identified ? { ...snapshot, candidates } : snapshot, candidate, undefined,
+      { usbHigh: candidate.protocol === 'usb2' && modes.some(mode => mode.id === 'high') })
   } catch (error) { layoutError = error }
   const results = modes.map(mode => {
     try {
       if (layoutError) throw layoutError
-      return simulateSignal(layout, candidate, mode, args.plotData === true && args.mode !== 'ALL')
-    } catch (error) { return { mode, decision: 'unknown', verdict: signalVerdicts.unknown,
-      detail: String(error?.message || error) }
-    }
+      return simulateSignal(layout, candidate, mode, args.plotData === true && args.mode !== 'ALL', args.channelModels)
+    } catch (error) { return signalAnalysisFailure(error, candidate, mode, snapshot.components) }
   })
   return { board, candidate, scope, ...(args.mode === 'ALL' ? { modes: results } : results[0]) }
 }

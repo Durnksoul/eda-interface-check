@@ -65,7 +65,7 @@ export function resolveHdmiMode(options = {}) {
 export const defaultHdmiMode = Object.freeze(resolveHdmiMode())
 
 export function hdmiComparisonModes({ color = 'rgb', depth = 8 } = {}) {
-  return [['720p', 60], ['1080p', 60], ['1080p', 120], ['1440p', 60], ['1440p', 144],
+  return [['720p', 60], ['1080p', 30], ['1080p', 60], ['1080p', 120], ['1440p', 60], ['1440p', 144],
     ['4k', 30], ['4k', 60], ['4k', 120], ['8k', 60]]
     .map(([resolution, refreshHz]) => resolveHdmiMode({ resolution, refreshHz, color, depth }))
 }

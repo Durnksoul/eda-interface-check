@@ -51,19 +51,27 @@ export const signalProtocols = {
   ], defaultMode: '1000' },
 }
 
-export function resolveSignalMode(protocol, id, role) {
+export function resolveSignalMode(protocol, id, role, operatingProfile) {
   if (!Object.hasOwn(signalProtocols, protocol)) throw new Error('请选择接口类型。')
   const definition = signalProtocols[protocol]
-  const mode = signalModes(protocol, role).find(item => item.id === (id ?? (role === 'reference' ? '25' : definition.defaultMode)))
+  const preferred = role === 'reference' ? '25' : operatingProfile?.ratesMbps?.length ? '0.594' : definition.defaultMode
+  const mode = signalModes(protocol, role, operatingProfile).find(item => item.id === (id ?? preferred))
   if (!mode) throw new Error('请选择一个有效的速率档位。')
   if (role !== 'clock') return mode
   const frequencyMHz = { dphy: mode.rateMHz / 2, lvds: mode.clockMHz, pcie: 100, rgmii: mode.clockMHz }[protocol]
   return frequencyMHz ? { ...mode, frequencyMHz, waveform: 'clock' } : mode
 }
 
-export function signalModes(protocol, role) {
+export function signalModes(protocol, role, operatingProfile) {
   if (protocol === 'rgmii' && role === 'reference') return [25, 125].map(frequencyMHz => ({
     id: String(frequencyMHz), label: `${frequencyMHz} MHz · PHY 参考时钟`, frequencyMHz, targetOhms: 50, waveform: 'clock',
   }))
-  return signalProtocols[protocol]?.modes ?? []
+  const modes = signalProtocols[protocol]?.modes ?? []
+  if (protocol !== 'dphy' || !operatingProfile?.ratesMbps?.length) return modes
+  const driverModes = operatingProfile.ratesMbps.map(mbps => {
+    const rate = mbps / 1000
+    return differential(String(rate), `${rate} Gb/s/通道 · TC358743 驱动档`, mbps, 100,
+      { edgePs: [125 / rate, 190 / rate] })
+  })
+  return [...modes, ...driverModes].sort((a, b) => a.rateMHz - b.rateMHz)
 }

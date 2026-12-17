@@ -15,17 +15,12 @@
         <legend>识别与结果解读</legend>
         <div class="field-grid">
           <label>API 格式<select id="provider">
-            <option value="auto">自动使用本机 AI</option>
+            <option value="off">仅用板内规则</option>
             <option value="codex">Codex（ChatGPT 账号）</option>
-            <option value="off">关闭 AI</option>
             <optgroup label="联网 API">
               <option value="openai">OpenAI 兼容（Chat Completions）</option>
               <option value="responses">OpenAI Responses</option>
               <option value="claude">Claude Messages</option>
-            </optgroup>
-            <optgroup label="本机服务">
-              <option value="lmstudio">LM Studio</option>
-              <option value="ollama">Ollama</option>
             </optgroup>
           </select></label>
           <label>API 基础地址<input id="base" type="url" autocomplete="off" spellcheck="false"></label>

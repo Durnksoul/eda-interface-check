@@ -1,5 +1,7 @@
 import { currentBoard, readPcbSnapshot } from './pcb-board.mjs'
 import { readSection } from './microstrip.mjs'
+import { readPartModels } from './part-model-library.mjs'
+import { hdmiEndpoint } from './hdmi-endpoints.mjs'
 
 import { collectSpanMarks, distance, MIL, readCopperPath } from './signal-route.mjs'
 import { RETURN_SEARCH_MM } from './channel-discontinuities.mjs'
@@ -49,7 +51,7 @@ export async function readSide(api, net, includeArcs = false) {
   }) }
 }
 
-function arcTracks(arc) {
+export function arcTracks(arc) {
   const a = [arc.startX, arc.startY], b = [arc.endX, arc.endY]
   const layer = arc.layerId, width = arc.width
   const angle = arc.arcAngle * Math.PI / 180
@@ -90,12 +92,13 @@ export async function readBoardGeometry(api) {
 export async function readHdmiLayout(api, snapshot, pair, geometryPromise) {
   await currentBoard(api, snapshot.board)
   if (!snapshot.pairs.includes(pair)) throw new Error('请重新读取并选择 HDMI 差分对。')
-  const [p, n, geometry] = await Promise.all([readSide(api, pair.p, true), readSide(api, pair.n, true), geometryPromise ?? readBoardGeometry(api)])
+  const [p, n, geometry, partModels] = await Promise.all([readSide(api, pair.p, true), readSide(api, pair.n, true),
+    geometryPromise ?? readBoardGeometry(api), readPartModels(api, snapshot.components, snapshot.board)])
   await currentBoard(api, snapshot.board)
-  return analyzeHdmiLayout({ sides: [p, n], ...geometry, components: snapshot.components, pair })
+  return analyzeHdmiLayout({ sides: [p, n], ...geometry, components: snapshot.components, pair, partModels })
 }
 
-function polygon(source) {
+export function copperPolygon(source, scale = 10) {
   if (!Array.isArray(source) || source.length < 6) throw new Error('覆铜边界数据不完整。')
   const points = [source.slice(0, 2)]
   for (let i = 2; i < source.length;) {
@@ -125,7 +128,7 @@ function polygon(source) {
     points.push(end)
   }
   // Pour-fill paths use 10 mil coordinate units, while the PCB line API returns mil.
-  const xy = points.map(([x, y]) => [x * 10, y * 10])
+  const xy = points.map(([x, y]) => [x * scale, y * scale])
   const bounds = xy.reduce(([x0, y0, x1, y1], [x, y]) => [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)],
     [Infinity, Infinity, -Infinity, -Infinity]);
   return { xy, bounds }
@@ -162,13 +165,14 @@ function nearestGap(point, other) {
   return best
 }
 
-export function sampleSpan(tracks, section, planes) {
+export function sampleSpan(tracks, section, planes, backing) {
   const lengths = tracks.map(lines => lines.reduce((total, line) => total + line.length, 0))
   if (lengths.some(length => length <= 0)) throw new Error('P/N 换层顺序或走线长度不一致。')
   const length = mean(lengths) * MIL
   const count = Math.ceil(length / 0.05)
   if (count > 20000) throw new Error('此网段超出当前初筛的长度范围。')
   const results = []
+  const powerNets = backing ? [...new Set(planes.map(plane => plane.net).filter(net => backing.isPower(net)))] : []
   const indices = [0, 0]
   const start = [0, 0]
   for (let index = 0; index < count; index++) {
@@ -190,18 +194,41 @@ export function sampleSpan(tracks, section, planes) {
     const ground = isGround(ref)
     const lateral = ground ? 0 : measureReturn(sample, nets, planes)
     const bin = [0.175, 0.225, 0.35, 0.65, 1.0].filter(bound => gap > bound).length
-    const key = `${ref}:${width.toFixed(3)}:${bin}:${lateral === null ? '?' : Math.ceil(lateral / 0.10)}`
+    const power = lateral === null && backing && !backing.isPower(ref) ? powerNets.map(net => ({
+      net, distance: nearbyReference(sample, point => planeAt(planes, point) === net, 1.20),
+    })).filter(item => item.distance !== null).sort((a, b) => a.distance - b.distance)[0] : undefined
+    const backed = lateral === null && backing?.section ?
+      nearbyReference(sample, point => isGround(planeAt(backing.planes, point)), 1.20) : null
+    const edgeBin = value => value === null ? '?' : Math.ceil(value / 0.10)
+    const key = `${ref}:${width.toFixed(3)}:${bin}:${edgeBin(lateral)}:${edgeBin(backed)}:${power?.net ?? ''}:${edgeBin(power?.distance ?? null)}`
     const last = results.at(-1)
     if (last?.key === key) {
       last.gap = (last.gap * last.n + gap) / (last.n + 1)
       if (lateral !== null) last.lateral = Math.max(last.lateral, lateral)
+      if (backed !== null) last.backingLateral = Math.max(last.backingLateral, backed)
+      if (power) last.nearbyPower.distance = Math.max(last.nearbyPower.distance, power.distance)
       last.n++
       last.length += length / count
     } else {
-      results.push({ key, n: 1, gap, width, ref, ground, lateral, length: length / count, section });
+      results.push({ key, n: 1, gap, width, ref, ground, lateral, length: length / count, section,
+        ...(backed !== null ? { backing: backing.section, backingLateral: backed } : {}), ...(power ? { nearbyPower: power } : {}) });
     }
   }
   return { length, pLength: lengths[0] * MIL, nLength: tracks.length === 2 ? lengths[1] * MIL : null, lines: results }
+}
+
+function nearbyReference(samples, matches, maxMm) {
+  let farthest = 0
+  for (const { point, normal } of samples) {
+    if (matches(point)) continue
+    let d = 0.10
+    for (; d <= maxMm + 1e-8; d += 0.10) {
+      if ([1, -1].some(sign => matches(point.map((value, axis) => value + sign * d / MIL * normal[axis])))) break
+    }
+    if (d > maxMm + 1e-8) return null
+    farthest = Math.max(farthest, d)
+  }
+  return farthest
 }
 
 function measureReturn(sample, nets, planes) {
@@ -244,12 +271,12 @@ export function nearVia(vias, planes, grounds) {
 export function indexReferencePlanes(planes, sections) {
   const relevant = planes.filter(plane => sections.some(section => section.referenceId === plane.layer) && plane.net)
   return relevant.flatMap(plane => plane.fills.filter(fill => fill.fill).map(fill => ({ ...plane,
-    paths: fill.path.complexPolygon.map(polygon) })))
+    paths: fill.path.complexPolygon.map(path => copperPolygon(path)) })))
 }
 
-export function analyzeHdmiLayout({ sides, stackup, planes, grounds, refs, components, pair }) {
+export function analyzeHdmiLayout({ sides, stackup, planes, grounds, refs, components, pair, partModels }) {
   const parts = new Map(components.map(part => [part.ref, part]))
-  const signals = sides.map((side, i) => readCopperPath(side, refs, parts, { ref: pair.connector, pin: i ? pair.nPin : pair.pPin }))
+  const signals = sides.map((side, i) => readCopperPath(side, refs, parts, { ref: pair.connector, pin: i ? pair.nPin : pair.pPin }, partModels))
   const source = signals[0].terminals[0].ref
   if (!source || source !== signals[1].terminals[0].ref) throw new Error('无法确认 P/N 来自同一源端器件。')
   const routes = signals.map(({ steps }) => {
@@ -288,6 +315,10 @@ export function analyzeHdmiLayout({ sides, stackup, planes, grounds, refs, compo
     indexed.filter(plane => plane.layer === sections[i + 1].referenceId), grounds));
   const height = stackup.totalThickness * (String(stackup.unit).toLowerCase() === 'mil' ? MIL : 1);
   if (!(height > 0 && height < 10)) throw new Error('无法识别 PCB 总板厚单位。');
-  return { spans, vias, height, source, connector: pair.connector,
-    loading: [...new Set(signals.flatMap(item => item.extra))] }
+  return { spans, vias, height, source, connector: pair.connector, endpoint: hdmiEndpoint(components, pair),
+    endpoints: [0, 1].map(end => signals.map(signal => {
+      const { ref, pin } = signal.terminals[end]
+      return ref + ':' + pin
+    })), modelParts: components.filter(part => part.ref === source || part.ref === pair.connector),
+    loading: [...new Set(signals.flatMap(item => item.extra))], unmodeledPads: signals.flatMap(item => item.unmodeledPads) }
 }

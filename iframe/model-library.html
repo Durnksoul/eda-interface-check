@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>仿真模型库</title>
+  <link rel="stylesheet" href="/iframe/style.css">
+  <script defer src="/iframe/model-library.js"></script>
+</head>
+<body class="impedance library">
+  <main>
+    <header class="library-header">
+      <nav aria-label="模型来源">
+        <button type="button" data-tab="builtin">内置库 <span></span></button>
+        <button type="button" data-tab="local">本机库 <span></span></button>
+        <button type="button" data-tab="online">在线库 <span></span></button>
+      </nav>
+      <input id="model-search" type="search" placeholder="搜索料号、厂家、封装" aria-label="搜索当前库">
+    </header>
+    <nav id="categories" aria-label="模型分类"></nav>
+    <div id="online-actions" class="model-toolbar" hidden>
+      <span id="online-state"></span>
+      <button id="refresh-catalog" type="button">联网刷新</button>
+      <a id="browse-catalog" target="_blank" rel="noopener noreferrer" hidden>打开网站</a>
+    </div>
+    <div id="local-actions" class="model-toolbar" hidden>
+      <button type="button" id="import-trigger">导入 JSON</button>
+      <input id="model-import" type="file" accept=".json,application/json" hidden>
+      <button type="button" id="clear-selection">清空勾选</button>
+      <button id="export-models" type="button">导出所选</button>
+      <button id="contribute-models" class="primary" type="button">投稿到社区</button>
+      <div id="selection" aria-live="polite"></div>
+    </div>
+    <p id="model-status" role="status" aria-live="polite"></p>
+    <div class="catalog">
+      <section class="inventory">
+        <div id="result-count"></div>
+        <div id="model-rows"></div>
+      </section>
+      <section id="model-detail" aria-live="polite"></section>
+    </div>
+    <section id="draft-panel" class="impedance-card" hidden>
+      <h2>预览投稿内容</h2>
+      <p>确认后打开参赛仓库的 GitHub Issue，提交由你在网页上完成。仅公开下方的模型参数和来源。</p>
+      <textarea id="draft-text" rows="9" readonly aria-label="可公开投稿的完整内容"></textarea>
+      <label class="check-section"><input id="draft-consent" type="checkbox">我确认这些结构化参数可公开分享，引用的是公开原厂资料。</label>
+      <div class="actions">
+        <button id="prepare-issue" class="primary" type="button" disabled>确认投稿内容</button>
+        <button id="save-draft" type="button" disabled>下载投稿 JSON</button>
+        <button id="cancel-draft" type="button">关闭预览</button>
+        <a id="open-issue" target="_blank" rel="noopener noreferrer" hidden>打开 GitHub Issue</a>
+      </div>
+      <p id="draft-instructions" class="field-note"></p>
+    </section>
+    <section id="submission-panel" class="impedance-card" hidden>
+      <h2>投稿状态</h2>
+      <ul id="submission-rows"></ul>
+    </section>
+  </main>
+</body>
+</html>

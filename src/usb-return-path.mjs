@@ -49,8 +49,8 @@ export function inspectUsbReturnPaths(rails, points, parts, pads, planeFor, stac
       const feed = padOn(path.ref, rail), output = padOn(path.ref, path.rail)
       if (!feed || !output) continue
       const known = /^C883112$/i.test(parts.get(path.ref)?.partNumber ?? '')
-      const values = path.capacitors.map(ref => seriesValue(parts.get(ref))?.value ?? 0)
-      const capacitanceUf = values.reduce((a, b) => a + b, 0) * 1e6
+      const decoupling = path.capacitors.map(ref => ({ ref, capacitanceF: seriesValue(parts.get(ref))?.value }))
+      const capacitanceUf = decoupling.reduce((sum, item) => sum + (item.capacitanceF ?? 0), 0) * 1e6
       // The geometric lower bound follows the shortest pad-to-pad alternative via one of the capacitors.
       const candidates = path.capacitors.flatMap(ref => {
         const power = padOn(ref, path.rail), ground = padOn(ref, isGroundNet)
@@ -62,7 +62,7 @@ export function inspectUsbReturnPaths(rails, points, parts, pads, planeFor, stac
       const closest = candidates[0]
       if (!closest) continue
       addPath(path.ref, 'indirect', feed, closest.ground, closest.middle, {
-        viaRail: path.rail, capacitor: closest.ref, capacitanceUf, capacitors: path.capacitors,
+        viaRail: path.rail, capacitor: closest.ref, capacitanceUf, capacitors: path.capacitors, decoupling,
         ...(known ? { dcResistanceOhms: [0.04, 0.27] } : {}),
       })
     }
@@ -92,5 +92,57 @@ export function evaluateUsbReturnPaths(paths, frequencyMHz, edgePs) {
     ...path, edgeFraction: path.minimumDelayPs / edgePs, frequencyMHz,
     ...(Number.isFinite(path.capacitancePf) ?
       { idealCapacitiveReactanceOhms: 1e6 / (2 * Math.PI * frequencyMHz * path.capacitancePf) } : {}),
+  }))
+}
+
+// Pad-level sensitivity scenarios. Values below are assumptions, in ohms and nH.
+const padCases = [
+  { name: 'low', diode: [0.05, 0.25], cap: [0.02, 0.5], feedL: 0.5 },
+  { name: 'high', diode: [0.25, 0.75], cap: [0.10, 2], feedL: 3 },
+]
+
+function parallel(impedances) {
+  const [g, b] = impedances.reduce(([sumG, sumB], [r, x]) => {
+    const magnitudeSquared = r * r + x * x
+    return [sumG + r / magnitudeSquared, sumB - x / magnitudeSquared]
+  }, [0, 0])
+  const magnitudeSquared = g * g + b * b
+  return [g / magnitudeSquared, -b / magnitudeSquared]
+}
+
+function padImpedance(path, scenario, omega) {
+  const rlc = (capacitanceF, [r, inductanceNh]) => [r, omega * inductanceNh * 1e-9 - 1 / (omega * capacitanceF)]
+  if (path.capacitancePf > 0) {
+    return rlc(path.capacitancePf * 1e-12, path.type === 'diode' ? scenario.diode : scenario.cap)
+  }
+  if (path.type !== 'indirect' || path.dcResistanceOhms?.length !== 2 || !path.dcResistanceOhms.every(Number.isFinite) ||
+      !path.decoupling?.length || !path.decoupling.every(item => item.capacitanceF > 0)) return null
+  const [r, x] = parallel(path.decoupling.map(item => rlc(item.capacitanceF, scenario.cap)))
+  const resistance = path.dcResistanceOhms[scenario.name === 'low' ? 0 : 1]
+  return [r + resistance, x + omega * scenario.feedL * 1e-9]
+}
+
+export function estimateUsbReturnPadNetwork(paths, frequencyMHz, edgePs) {
+  const byRail = new Map()
+  for (const path of paths) {
+    if (!byRail.has(path.rail)) byRail.set(path.rail, [])
+    byRail.get(path.rail).push(path)
+  }
+  return [...byRail].map(([rail, branches]) => ({
+    rail,
+    scenarios: padCases,
+    samples: [...new Set([frequencyMHz, Math.round(350000 / edgePs)])].map(frequency => {
+      const omega = 2 * Math.PI * frequency * 1e6
+      const cases = padCases.map(scenario => {
+        const modeled = new Map(branches.flatMap(branch => {
+          const impedance = padImpedance(branch, scenario, omega)
+          return impedance ? [[branch.ref, impedance]] : []
+        }))
+        return { scenario: scenario.name, branches: [...modeled].map(([ref, [r, x]]) => ({
+          ref, magnitudeOhms: Math.hypot(r, x),
+        })), parallelOhms: modeled.size ? Math.hypot(...parallel([...modeled.values()])) : null }
+      })
+      return { frequencyMHz: frequency, cases }
+    }),
   }))
 }

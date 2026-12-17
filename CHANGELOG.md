@@ -1,5 +1,114 @@
 # 版本记录 · Changelog
 
+## v0.8.18（本地测试版 · Local test build）
+
+- 在线扩充目录含 15 条模型，新增五条 ESD 和五条串联 R/C/L 标称模型。旧在线地址继续提供原来的五条 ESD。在线库和本机库支持按类别浏览。
+- KEMET MLCC 可按完整料号自动找到原厂 PDF，并独立核对订单号、封装及标称电容。原厂订货和参数分表时，AI 可引用带同一完整料号的独立标称值行。确认保存后重算，同料号可离线复用。
+- The expanded catalog provides 15 downloadable ESD and nominal series R/C/L records. Legacy readers retain the five-model feed. KEMET MLCCs can be resolved from part-specific factory PDFs, and AI-assisted extraction can cite a separate nominal-value row with the same exact order code.
+
+## v0.8.17（本地测试版 · Local test build）
+
+- 高速信号初筛可将无源 Touchstone 1.x 双端口或四端口模型接到指定 PCB 端点。核对端口方向、差模参考阻抗和频段后，级联进插损、回损与眼图计算。
+- IBIS 按 PCB 完整料号和焊盘匹配 Input／I/O 接收模型，电容和封装 R/L/C 进入通道求解。报告显示使用的文件、端点及估算条件。
+- 修复嘉立创 CLI 缺少浏览器 URL 构造器时内置模型库无法加载的问题。
+- Added port-mapped passive Touchstone 1.x cascades and linear IBIS receiver loading to channel screening. The report identifies model files, terminals and assumptions.
+
+验证通过 58 项自动化测试。通过嘉立创官方 CLI 在参考板 USB4 HDMI D0 上做只读对照。1080p60 在 742.5 MHz 的典型插损从 0.087 dB 增至 6.107 dB，归一化眼高由 98.9% 降至 49.5%。使用的 6.02 dB 参考模型为合成测试输入。IBIS 用已知参数文件核对了料号、引脚和眼图变化。
+
+## v0.8.16（本地测试版 · Local test build）
+
+- 模型库新增七类导航，24 条内置记录标明计算用途、判档依据或识别限制。新增本机 IBIS 模型字段查看与双端口 S 参数插损、回损计算。
+- 非 HDMI 单路径通道可跨越串联电感。串联 R、C、L 缺少标称值时，可经确认从原厂订货行提取并保存标称参数。缺宽带模型的磁珠会提示具体位号。
+- Added seven library categories and 24 built-in records with explicit roles. Local tools inspect IBIS metadata and calculate two-port Touchstone losses. Non-HDMI single-path analysis follows series inductors and supports confirmed R/C/L nominal values from manufacturer rows.
+
+## v0.8.15（本地测试版 · Local test build）
+
+- 修复模型库在编辑器中只显示原生按钮和搜索框的问题。样式和脚本统一按扩展包根路径加载。打包时校验面板资源路径与文件。
+- Fixed the unstyled, empty model library by loading CSS and JavaScript from the extension root. Packaging checks panel resource paths and files.
+
+## v0.8.14（本地测试版 · Local test build）
+
+- 模型库按来源显示数量，左侧列出料号、厂家与封装，右侧展示当前查看的模型、参数与依据。本机勾选会列出所选料号，支持逐项取消和清空。
+- 在线目录未缓存时提供随包目录预览，明确显示联网状态。初筛报告的器件模型仍决定当前通道使用的模型。
+- The library now shows source counts, a searchable list and a detail pane. Batch selections remain visible across filters. The online tab labels the bundled preview separately from the live catalog.
+
+## v0.8.13（本地测试版 · Local test build）
+
+- 新增「仿真模型库」，分内置、本机、在线三个页签，支持检索、导入、导出、下载审核模型和预览社区投稿。报告可以选择与当前器件兼容的模型重算。
+- 增加 TI `TPD1E01B04DPYR` 和 Nexperia `PESD5V0X1BCAL` 内置模型。扩充 HDMI、USB 两焊盘对地 ESD 补模。经同意读取原厂手册并让所选 AI 提取参数，扩展核对完整料号、封装、焊盘、单位和页码。确认后保存并重算，同料号可离线复用。
+- 新增 GitHub Pages 静态目录、版本化 JSON、Issue 投稿表单和投稿状态核对。在线目录部署由仓库单独启动。
+- Added built-in, local, and online model-library tabs with catalog search, JSON exchange, reviewed downloads, and submission previews. The screening report can rerun with a compatible model.
+- Added two built-in shunt ESD devices. Approved AI lookups extract original data-sheet evidence, verify identity, footprint, pins and units, and save confirmed models for immediate recalculation and offline reuse.
+- Added a static model catalog, versioned JSON, a GitHub Issue form, and local submission tracking. [模型目录 / Model catalog](MODEL-CATALOG.md)
+
+验证记录。50 项自动化测试通过。用 TI `TPD1E04U04DPYR` 的原厂 PDF 实测资料下载、表格提取、证据校验及本机保存后读取。AI 请求格式用模拟响应测试。
+
+Verification covered 50 automated tests. TI's TPD1E04U04DPYR PDF verified the live download, table extraction, evidence checks, and offline reuse after saving. Hosted AI endpoints were covered with simulated responses.
+
+## v0.8.12（本地测试版 · Local test build）
+
+- HDMI 判档先核对端点的料号与引脚。分别采用 TC358743XBG 的 HDMI 接收规格和 CM0 的 HDMI 输出规格，继续显示 PCB 通道估算。整口比较加入 1080p30。
+- 按实际连线核对 TC358743XBG、CM0 与 27 MHz 参考时钟后，CSI 可选 594 和 972 Mb/s/通道的官方驱动档。结果注明固件配置条件。
+- HDMI screening reports both PCB channel results and documented endpoint limits. CSI adds the Raspberry Pi driver profiles for the matched bridge and module. [模型目录 / Model catalog](MODEL-CATALOG.md)
+
+## v0.8.11（本地测试版 · Local test build）
+
+- USB 2.0 高速档从实际覆铜、独立填充、走线、焊盘与过孔提取回流网格。纳入接地保护支路、馈电器件和去耦，计算换层点回流阻抗并接入眼图。
+- 根据几何核对相邻和背后的参考铜。逐插向检查正反向、100／300／500 ps 边沿及寄生敏感度。报告给出预估结果和影响判断的具体缺项。
+- USB 2.0 High Speed extracts a copper return mesh and inserts its transition impedance into the eye calculation. It checks both directions per orientation and reports the impact of edge rate and parasitic assumptions. [Model catalog](MODEL-CATALOG.md)
+
+验证记录。39 项自动化测试通过。用嘉立创 EDA 专业版 4.1.128 官方 CLI 只读复核参考板 USB6，D2、F2 及五颗去耦纳入回流网络。A、B 插向都通过 480 Mb/s 板内初筛，扫描最小眼宽均为 0.84 UI，最小眼高分别为 90.7% 和 88.0%。
+
+Verification covered 39 automated tests and a read-only JLCEDA Pro 4.1.128 CLI run on the USB6 reference board. The return network included D2, F2 and five decoupling capacitors. Both orientations passed the 480 Mb/s board-level screen with a minimum eye width of 0.84 UI.
+
+## v0.8.10（本地测试版 · Local test build）
+
+- USB 2.0 480 Mb/s 对每个插向分别保留换层点至回流器件的几何证据。报告增加 240 MHz 和 700 MHz 器件端复阻抗估算，含对地保护器件、串联馈电器件和各颗去耦电容。两组高频寄生均为敏感度假设。
+- 器件端阻抗和板内眼图分别报告。缺少换层点到地的覆铜与过孔高频模型时，档位继续标为回流未确认，并指出缺项。 [模型目录](MODEL-CATALOG.md)
+- USB 2.0 High Speed reports the pad-side impedance of the identified return branches at 240 and 700 MHz for each connector orientation. Screening keeps the return unconfirmed when the plane and via path cannot be included in the eye model.
+
+## v0.8.9（本地测试版 · Local test build）
+
+- AI 识别与结果解读保留联网 Codex、OpenAI Chat Completions、OpenAI Responses 和 Claude Messages。取消 Ollama、LM Studio 和本地模型回退。未配置联网 AI 或密钥留空时，继续用板内规则识别。阻抗、扫频和眼图仍由本机 CPU 求解。
+- 高速通道报告列出缺模型的器件位号、料号和原因。经同意后可联网核对目录支持的器件，保存有来源的近似模型并重算当前通道。已保存的模型可以在同一扩展安装中离线复用。 [模型目录](MODEL-CATALOG.md)
+- Hosted recognition and explanations support Codex, OpenAI Chat Completions and Responses, and Claude Messages. Board rules handle unconfigured AI or blank credentials. The CPU solver remains available offline.
+- Channel reports identify missing component models. Approved lookups can save supported, source-linked approximations locally and rerun screening. [Model catalog](MODEL-CATALOG.md)
+
+验证记录。35 项自动化测试通过，覆盖旧配置迁移、空密钥、四种联网请求格式、离线求解和模型保存复用。两款 TI 器件的原厂资料查询实测通过。此次以本地安装包供测试。
+
+Verification covered 35 automated tests, including settings migration, blank credentials, all four hosted integrations, offline solving, and saved-model reuse. The manufacturer lookup was also checked against TI's live site for both listed variants.
+
+## v0.8.8（本地测试版 · Local test build）
+
+- MIPI D-PHY 按已核对的器件与引脚检查单通道速率。新增 TC358743XBG 的 CSI-2 速率上限，保留 GM8775C 的 DSI 上限。两款均为 1 Gb/s/通道。 [Toshiba 数据手册](https://toshiba.semicon-storage.com/info/TC358743XBG_datasheet_en_20260511.pdf?did=35655&prodName=TC358743XBG)
+- Raspberry Pi CM0 的 CSI/DSI 采用手册的 100 Ω 布线目标，并检查 P/N 长差是否超过建议的 0.15 mm。手册未公布最大单通道速率。板上的 FPC 端会提示缺排线和外接屏资料。 [CM0 数据手册](https://pip-assets.raspberrypi.com/categories/1286-raspberry-pi-compute-module-zero/documents/RP-009251-DS-3-cm0-datasheet.pdf#page=6)
+- 每档同时显示板内插损、时延、P/N 时延差及独立的链路判断。超过已确认的器件上限时给出明确结论，缺端点参数时给出具体原因。P/N 长差按 PCB 实际铜线估算。
+- D-PHY screening checks documented per-lane endpoint limits, including the TC358743XBG CSI-2 and GM8775C DSI limits. CM0 uses its documented 100 Ω routing target and 0.15 mm pair-length guidance. Reports retain the PCB estimate alongside a short reason for any incomplete link verdict.
+
+验证记录。31 项本地测试通过。用嘉立创 EDA 专业版 4.1.128 官方 CLI 复测参考板 CSI、DSI 的时钟与八组数据对，共 80 项档位结果。CSI 超过 1 Gb/s/通道时明确显示 U5 的速率上限。CSI 到 1 Gb/s/通道的板内模型通过，CM0 端点仍缺最高速率。DSI 的 4.5、6 Gb/s/通道通过板内初筛，9 Gb/s/通道有数据对余量偏小。整条 DSI 链路仍缺排线、屏和 CM0 速率资料。
+
+Verification covered 31 local tests and 80 live-board lane and rate combinations through the JLCEDA Pro 4.1.128 CLI. CSI rates above 1 Gb/s per lane exceed U5's rating. The DSI PCB estimate passed at 4.5 and 6 Gb/s per lane. The 9 Gb/s per lane case shows limited data-lane margin. Full DSI link screening requires the display, flex cable, and CM0 endpoint data.
+
+## v0.8.7（本地测试版 · Local test build）
+
+- USB 2.0 的分叉、回并和闭合铜线支路采用节点导纳求解。2、3、4 路以及更多并联支路使用同一套模型。频响及双向眼图保留全部铜线路径，长度、时延及沿程阻抗展示最短路径的估算值。
+- 多个共享 D+/D− 的 Type‑C 口会逐个检查活动口和插向。在每个场景里只有一个活动触点，其余已知触点按开路建模。有源端启用状态或空闲端阻抗不明确时，报告指出缺项。板内回流仍按实际参考铜皮和过孔核对。
+- USB 2.0 split and rejoin networks are solved as a single nodal circuit. The response and bidirectional eye include every connected copper branch. Path length, delay and impedance plots use the shortest route. Shared Type‑C ports are screened one contact at a time with inactive contacts open. Unknown driven port states and unverified return paths remain explicit.
+
+验证记录。30 项本地测试通过，包括 2、3、4 路并联计算、四触点逐个激励，以及通过 EDA 布线读取入口复现四路分叉和回并。已用嘉立创 EDA 专业版 4.1.128 官方 CLI 复测参考板 USB6。D+、D− 各有一个三向汇合点。1.5 和 12 Mb/s 有条件预计能用，480 Mb/s 的两个插向均保留回流待确认。实板保持只读。
+
+Verification covered 30 local tests, including two-, three-, and four-way networks and four contact selections. The JLCEDA Pro 4.1.128 CLI checked both orientations on the active PCB. Its 1.5 and 12 Mb/s results were conditional. The 480 Mb/s result still requires return-path verification.
+
+## v0.8.6（本地测试版 · Local test build）
+
+- 新增 Semtech RClamp0524PA（RClamp0524PATCT、C40960）差分等效模型。按手册的引脚角色识别串过焊盘，保护电容只加在有保护电路的引脚。板内铜线继续提供直通连接。跨差分对采用 0.30 pF 典型值和 0.40 pF 手册上限，封装电感仍为估计值。 [Semtech 数据手册第 2 页](https://datasheet.lcsc.com/lcsc/1809200030_SEMTECH-RClamp0524PATCT_C40960.pdf#page=2)
+- HDMI 单对、整口和常用档位报告显示已算指标、缺项、超出门限的指标和适用条件。CLI 报告可用位号、引脚和网名定位缺模型或无法接上铜线的焊盘。
+- Added the Semtech RClamp0524PA (RClamp0524PATCT, C40960) model. Its input pads carry the protection load and its flow-through output pads rely on PCB copper for continuity. The paired capacitance uses 0.30 pF typical and 0.40 pF maximum from the data sheet. Package inductance remains an estimate. HDMI reports retain computed metrics alongside missing inputs, threshold failures, and conditions.
+
+验证记录。27 项本地测试通过。嘉立创 EDA 专业版 4.1.128 官方 CLI 在已打开的参考板上读取 D3–D6，并计算 USB4 和 USB5 的 1080p60 RGB 8-bit。两个口的时钟与三条数据通道均通过板内插损和眼图初筛门限。典型模型的最长可核对截面约为 129 Ω，板内初筛采用 100 Ω 端接假设。
+
+Verification covered 27 local tests and the two HDMI ports on the live PCB through JLCEDA Pro 4.1.128 CLI. Both 1080p60 RGB 8-bit simulations passed the board-level loss and eye criteria. The longest modeled impedance sections are about 129 Ω. The channel model assumes 100 Ω terminations.
+
 ## v0.8.5（本地测试版 · Local test build）
 
 - 在 USB 2.0 480 Mb/s 的详细依据里加入实际回流器件焊盘的位置、距离、传播时延下界和同网覆铜投影。区分保护管的理想容抗、保险丝的直流电阻参数和后级电容标称值。远端支路的高频阻抗仍需确认。

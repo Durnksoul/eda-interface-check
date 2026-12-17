@@ -32,6 +32,13 @@ export function usb2TypeCPorts(components) {
   })
 }
 
+export function usb2PortSelection(ports, p, n) {
+  const related = ports.filter(port => port.nets.includes(p) || port.nets.includes(n))
+  if (!related.every(port => port.nets[0] === p && port.nets[1] === n)) return {}
+  if (related.length === 1) return { typeC: related[0].ref }
+  return related.length ? { typeCPorts: related.map(port => port.ref) } : {}
+}
+
 export async function loadSignalNets(api) {
   const snapshot = await readPcbSnapshot(api)
   return { ...snapshot, candidates: classifySignals(snapshot.names, snapshot.components) }
@@ -73,10 +80,9 @@ export function classifySignals(names, components) {
       }
     }
   }
-  for (const { ref, nets: [p, n] } of typeCPorts) {
+  for (const { nets: [p, n] } of typeCPorts) {
     if (candidates.some(candidate => candidate.protocol === 'usb2' && candidate.nets[0] === p && candidate.nets[1] === n)) continue
-    const unique = typeCPorts.filter(port => port.nets.includes(p) || port.nets.includes(n)).length === 1
-    candidates.push({ ...make('usb2', p, n, 'data', false), ...(unique ? { typeC: ref } : {}) })
+    candidates.push({ ...make('usb2', p, n, 'data', false), ...usb2PortSelection(typeCPorts, p, n) })
   }
   return candidates
 }

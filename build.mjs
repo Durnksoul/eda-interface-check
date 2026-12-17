@@ -49,18 +49,21 @@ async function bundleProject(entry, globalName, footer) {
 async function buildExtension() {
   const zip = new JSZip()
   const packageFiles = [
-    'extension.json', 'iframe/style.css', 'iframe/hdmi.html', 'iframe/signals.html', 'iframe/ai-models.html', 'README.md', 'CHANGELOG.md', 'AGENTS.md',
+    'extension.json', 'iframe/style.css', 'iframe/hdmi.html', 'iframe/signals.html', 'iframe/ai-models.html', 'iframe/model-library.html',
+    'README.md', 'CHANGELOG.md', 'AGENTS.md',
     'src/index.js', 'src/pcb-board.mjs', 'src/microstrip.mjs',
-    'src/hdmi-layout.mjs', 'src/hdmi-channel.mjs', 'src/hdmi-app.mjs', 'src/hdmi-mode.mjs',
+    'src/hdmi-layout.mjs', 'src/hdmi-channel.mjs', 'src/hdmi-app.mjs', 'src/hdmi-mode.mjs', 'src/hdmi-endpoints.mjs',
     'src/signal-layout.mjs', 'src/signal-channel.mjs', 'src/signal-app.mjs', 'src/signal-modes.mjs', 'src/signal-nets.mjs',
-    'src/signal-route.mjs', 'src/signal-components.mjs', 'src/channel-discontinuities.mjs',
-    'src/usb-return-path.mjs',
+    'src/signal-route.mjs', 'src/signal-components.mjs', 'src/channel-discontinuities.mjs', 'src/usb2-network.mjs',
+    'src/usb-return-path.mjs', 'src/usb-return-mesh.mjs', 'src/usb-return-solve.mjs',
     'src/signal-identification.mjs',
-    'src/ai-models.mjs', 'src/ai-models-app.mjs',
-    'cli/eda-tools.mjs', 'cli/codex-bridge.mjs', 'cli/codex-recognition.mjs',
+    'src/ai-models.mjs', 'src/ai-models-app.mjs', 'src/part-model-app.mjs', 'src/part-model-library.mjs',
+    'src/model-file.mjs', 'src/channel-models.mjs', 'src/channel-model-app.mjs', 'src/model-profiles.mjs', 'src/part-model-schema.mjs', 'src/part-model-catalog.mjs', 'src/part-model-store.mjs', 'src/part-model-evidence.mjs', 'src/part-model-panel.mjs',
+    'cli/eda-tools.mjs', 'cli/codex-bridge.mjs', 'cli/codex-recognition.mjs', 'cli/part-model-lookup.mjs', 'cli/part-model-source.mjs',
     'test/signal-identification.test.mjs', 'test/channel-model.test.mjs', 'test/codex-bridge.test.mjs',
-    'package.json', 'package-lock.json', 'build.mjs',
-    'ACCEPTANCE.md', 'DEVELOPMENT.md', 'MODEL-VERIFICATION.md', 'examples/verify-codex.mjs',
+    'test/part-model-library.test.mjs', 'test/usb-return-mesh.test.mjs',
+    'test/model-coverage.test.mjs', 'test/channel-models.test.mjs', 'test/part-model-workflow.test.mjs', 'package.json', 'package-lock.json', 'build.mjs', 'scripts/build-model-site.mjs',
+    'ACCEPTANCE.md', 'DEVELOPMENT.md', 'MODEL-VERIFICATION.md', 'MODEL-CATALOG.md', 'examples/verify-codex.mjs',
   ]
   for (const path of packageFiles) {
     zip.file(path, await readFile(new URL(path, projectDirectory)))
@@ -75,8 +78,19 @@ async function buildExtension() {
     ['src/index.js', 'dist/index.js', 'edaEsbuildExportName'],
     ['src/signal-app.mjs', 'iframe/signals.js', undefined],
     ['src/ai-models-app.mjs', 'iframe/ai-models.js', undefined],
+    ['src/part-model-panel.mjs', 'iframe/model-library.js', undefined],
   ]) {
     zip.file(output, await bundleProject(entry, globalName))
+  }
+
+  // The editor can embed panel HTML without a document URL under /iframe/.
+  for (const panel of zip.file(/^iframe\/.*\.html$/)) {
+    const html = await panel.async('string')
+    for (const [, path] of html.matchAll(/<(?:script|link)\b[^>]*?\b(?:src|href)=["']([^"']+)["']/gi)) {
+      if (!path.startsWith('/iframe/') || !zip.file(path.slice(1))) {
+        throw new Error(panel.name + ' 引用了无效的扩展资源路径 ' + path)
+      }
+    }
   }
 
   const outputDirectory = new URL('插件输出目录/', projectDirectory)

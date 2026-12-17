@@ -1,9 +1,12 @@
+import { channelModelsForRun } from './channel-model-app.mjs'
 import { readBoardGeometry, readHdmiLayout } from './hdmi-layout.mjs'
 import { exportHdmiSpice, simulateHdmi } from './hdmi-channel.mjs'
 import { layerName } from './microstrip.mjs'
 import { commonRefreshRates, hdmiComparisonModes, hdmiPortDecision, resolutions, resolveHdmiMode, tmdsUnavailable } from './hdmi-mode.mjs'
 import { signalVerdicts } from './signal-channel.mjs'
-import { explainWithFallback, getModelConfig, needsModelConsent, usesApiKey } from './ai-models.mjs'
+import { explainResult, getModelConfig, usesApiKey } from './ai-models.mjs'
+import { clearPartModelReport, showPartModelReport } from './part-model-app.mjs'
+import { hdmiEndpoint, hdmiEndpointCheck, hdmiEndpointVerdict } from './hdmi-endpoints.mjs'
 
 const get = id => document.getElementById('hdmi-' + id)
 const report = get('report')
@@ -42,6 +45,36 @@ function setBusy(value) {
 
 const frequencyText = mhz => mhz >= 1000 ? `${Number((mhz / 1000).toFixed(3))} GHz` : `${Number(mhz.toFixed(3))} MHz`
 
+function laneMetrics({ cases, lane, mode, longestImpedanceSection }) {
+  if (!cases) return '待提取通道'
+  const { length, loss, clockLoss, eye } = cases.stress
+  const frequency = frequencyText(lane === 'CLK' ? mode.clockMHz : mode.nyquistMHz)
+  const impedance = longestImpedanceSection ? ` · 最长截面 ${longestImpedanceSection.ohms.toFixed(0)} Ω（典型）` : ''
+  const metrics = `${length.toFixed(2)} mm${impedance} · ${frequency} 插损 ${(lane === 'CLK' ? clockLoss : loss).toFixed(2)} dB`
+  return lane === 'CLK' ? metrics : `${metrics} · 眼高 ${(eye.height * 100).toFixed(0)}% · 眼宽 ${eye.width.toFixed(2)} UI`
+}
+
+function laneFindings({ detail, limits = [], failedChecks = [], conditions = [], endpointCheck }) {
+  return [
+    ...(detail ? [`提取受阻 · ${detail}`] : limits.map(text => `待补 · ${text}`)),
+    ...failedChecks.map(text => `模型超出门限 · ${text}`),
+    ...conditions.map(text => `适用条件 · ${text}`),
+    ...(endpointCheck ? [endpointCheck.reason] : []),
+  ]
+}
+
+function hdmiOutcome(channels) {
+  return channels.some(channel => channel.endpointCheck?.decision === 'fails') ?
+    hdmiEndpointVerdict : signalVerdicts[hdmiPortDecision(channels)]
+}
+
+function unavailableLane(lane, pair, mode, detail) {
+  const endpointCheck = pair && hdmiEndpointCheck(hdmiEndpoint(snapshot.components, pair), mode)
+  const rejected = endpointCheck?.decision === 'fails'
+  return { lane, detail, decision: rejected ? 'fails' : 'unknown',
+    verdict: rejected ? hdmiEndpointVerdict : signalVerdicts.unknown, endpointCheck }
+}
+
 function updateMode() {
   const custom = refreshRate.value === 'custom'
   get('custom-refresh-field').hidden = !custom
@@ -65,8 +98,9 @@ function updateMode() {
   get('pair-analysis').disabled = get('port-analysis').disabled = !mode?.supported
 }
 
-function invalidateReport() {
+export function invalidateHdmiReport() {
   active = undefined
+  clearPartModelReport()
   clearRemoteReview()
   report.hidden = true
   get('port-report').hidden = true
@@ -74,7 +108,7 @@ function invalidateReport() {
 }
 
 export function setHdmiSelection(boardSnapshot, pair, onBusy) {
-  invalidateReport()
+  invalidateHdmiReport()
   snapshot = boardSnapshot
   chosenPair = pair
   onBusyChange = onBusy
@@ -85,7 +119,7 @@ export function setHdmiSelection(boardSnapshot, pair, onBusy) {
 async function solvePair(pair) {
   const selectedMode = mode
   if (!selectedMode?.supported) return
-  invalidateReport()
+  invalidateHdmiReport()
   setBusy(true)
   message('正在读取整条通道与参考铜皮…')
   try {
@@ -93,12 +127,17 @@ async function solvePair(pair) {
     message('正在计算差分通道…')
     // Let the editor paint the progress line before the local numerical work starts.
     await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)))
-    const result = simulateHdmi(layout, pair.lane, selectedMode)
-    active = { pair, layout, result }
+    const models = channelModelsForRun()
+    const result = simulateHdmi(layout, pair.lane, selectedMode, true, models)
+    active = { pair, layout, result, models }
+    get('spice-export').disabled = Boolean(models)
+    get('spice-export').title = models ? 'SPICE 导出支持 PCB 基准通道。清除外接模型并重算后可导出。' : ''
     render()
-    message('已完成板内通道估算。')
+    showPartModelReport(snapshot, [result], () => solvePair(pair), setBusy)
+    message(models ? '已按所选模型完成通道估算。' : '已完成板内通道估算。')
   } catch (error) {
-    message('数据不足，无法判断能否使用。' + String(error?.message || error), true)
+    const missing = unavailableLane(pair.lane, pair, selectedMode, String(error?.message || error))
+    message(missing.verdict + '。' + laneFindings(missing).join(' '), true)
   } finally {
     setBusy(false)
   }
@@ -107,7 +146,7 @@ async function solvePair(pair) {
 async function solvePort(pair) {
   const selectedMode = mode
   if (!selectedMode?.supported) return
-  invalidateReport()
+  invalidateHdmiReport()
   const candidates = snapshot.pairs.filter(item => item.connector === pair.connector)
   setBusy(true)
   try {
@@ -116,28 +155,33 @@ async function solvePort(pair) {
       message(`正在计算 ${pair.connector} 的 ${lane} 通道…`)
       const selected = candidates.find(item => item.lane === lane)
       if (!selected) {
-        results.push({ lane, decision: 'unknown', verdict: '未识别到差分对' })
+        results.push({ lane, decision: 'unknown', detail: '未识别到差分对。' })
         continue
       }
       try {
         const layout = await readHdmiLayout(eda, snapshot, selected)
         await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)))
-        const result = simulateHdmi(layout, lane, selectedMode, false)
-        results.push({ lane, decision: result.decision, verdict: [result.verdict, ...result.limits, ...result.conditions].join(' · ') })
+        const result = simulateHdmi(layout, lane, selectedMode, false, lane === pair.lane ? channelModelsForRun() : undefined)
+        results.push({ lane, ...result })
       } catch (error) {
-        results.push({ lane, decision: 'unknown', verdict: String(error?.message || error) })
+        results.push(unavailableLane(lane, selected, selectedMode, String(error?.message || error)))
       }
     }
-    const outcome = signalVerdicts[hdmiPortDecision(results)]
+    const outcome = hdmiOutcome(results)
     get('port-verdict').textContent = `${pair.connector} · ${outcome}`
-    get('port-mode').textContent = `${selectedMode.label} · 板内通道初筛 · 未实测`
-    get('port-results').replaceChildren(...results.map(({ lane, verdict }) => {
-      const item = document.createElement('li')
-      item.textContent = `${lane} · ${verdict}`
-      return item
+    const modelScope = results.some(result => result.usesExternalModels) ? '含指定通道模型' : '板内通道初筛'
+    get('port-mode').textContent = `${selectedMode.label} · ${modelScope} · 典型阻抗可与 100 Ω 目标比较 · 未实测`
+    get('port-results').replaceChildren(...results.map(result => {
+      const row = document.createElement('tr')
+      row.insertCell().textContent = result.lane
+      row.insertCell().textContent = result.verdict ?? signalVerdicts.unknown
+      row.insertCell().textContent = laneMetrics(result)
+      row.insertCell().textContent = laneFindings(result).join(' ') || '所用模型达到本次初筛所需覆盖。'
+      return row
     }))
     get('port-report').hidden = false
-    message('已完成整个 HDMI 口的板内初筛。')
+    showPartModelReport(snapshot, results, () => solvePort(pair), setBusy)
+    message('已完成整个 HDMI 口的初筛。')
   } finally {
     setBusy(false)
   }
@@ -146,7 +190,7 @@ async function solvePort(pair) {
 async function comparePortModes() {
   const pair = chosenPair
   if (!pair) return
-  invalidateReport()
+  invalidateHdmiReport()
   setBusy(true)
   const rows = get('comparison-rows')
   rows.replaceChildren()
@@ -156,14 +200,15 @@ async function comparePortModes() {
     const geometry = readBoardGeometry(eda)
     const candidates = snapshot.pairs.filter(item => item.connector === pair.connector)
     const inputs = await Promise.all(['CLK', 'D0', 'D1', 'D2'].map(async lane => {
+      const selected = candidates.find(item => item.lane === lane)
       try {
-        const selected = candidates.find(item => item.lane === lane)
         if (!selected) throw new Error('未识别到差分对。')
-        return { lane, layout: await readHdmiLayout(eda, snapshot, selected, geometry) }
-      } catch (error) { return { lane, detail: String(error?.message || error) } }
+        return { lane, selected, layout: await readHdmiLayout(eda, snapshot, selected, geometry) }
+      } catch (error) { return { lane, selected, detail: String(error?.message || error) } }
     }))
     await geometry
     get('comparison').hidden = false
+    let firstResults
     for (const timing of presets) {
       message('正在计算 ' + timing.label + '…')
       await new Promise(resolve => setTimeout(resolve, 0))
@@ -171,22 +216,24 @@ async function comparePortModes() {
       row.insertCell().textContent = timing.label
       if (!timing.supported) {
         row.insertCell().textContent = 'TMDS 预计不能用'
+        row.insertCell().textContent = '待选用适用模式'
         row.insertCell().textContent = tmdsUnavailable
         continue
       }
-      const channels = inputs.map(({ lane, layout, detail }) => {
+      const channels = inputs.map(({ lane, selected, layout, detail }) => {
+        if (!layout) return unavailableLane(lane, selected, timing, detail)
         try {
-          if (!layout) throw new Error(detail)
-          return { lane, ...simulateHdmi(layout, lane, timing, false) }
-        } catch (error) { return { lane, decision: 'unknown', limits: [String(error?.message || error)], conditions: [] } }
+          return { lane, ...simulateHdmi(layout, lane, timing, false, lane === pair.lane ? channelModelsForRun() : undefined) }
+        } catch (error) { return unavailableLane(lane, selected, timing, String(error?.message || error)) }
       })
-      row.insertCell().textContent = signalVerdicts[hdmiPortDecision(channels)]
-      const conditions = [...new Set(channels.flatMap(item => item.conditions))]
-      const details = channels.flatMap(item => item.decision === 'works' || item.decision === 'conditional' ? [] :
-        [`${item.lane} ${item.decision === 'fails' ? '低于初筛门限' : item.limits.join(' ')}`])
-      row.insertCell().textContent = [...details, ...conditions].join(' · ') || '三条数据线及一条时钟均达到板内初筛门限。'
+      firstResults ??= channels
+      row.insertCell().textContent = hdmiOutcome(channels)
+      row.insertCell().textContent = channels.map(item => `${item.lane} ${laneMetrics(item)}`).join(' ／ ')
+      const details = channels.flatMap(item => laneFindings(item).map(text => `${item.lane} ${text}`))
+      row.insertCell().textContent = details.join(' ') || '三条数据线及一条时钟均达到板内初筛门限。'
     }
     message('已完成整个 HDMI 口的常用档位初筛。')
+    showPartModelReport(snapshot, firstResults ?? [], comparePortModes, setBusy)
   } catch (error) {
     message(String(error?.message || error), true)
   } finally { setBusy(false) }
@@ -208,11 +255,19 @@ function render() {
     ['模拟眼高', item => `${(item.eye.height * 100).toFixed(0)}%`],
     ['眼宽（半理想摆幅）', item => `${item.eye.width.toFixed(2)} UI`],
   ]
+  if (result.longestImpedanceSection) {
+    const { ohms, lengthMm } = result.longestImpedanceSection
+    rows.unshift([`最长可核对阻抗截面（${lengthMm.toFixed(2)} mm，目标 100 Ω）`,
+      item => item === values[0] ? `${ohms.toFixed(1)} Ω` : '—'])
+  }
   get('metrics').replaceChildren(...rows.map(([title, read]) => {
     const tr = document.createElement('tr')
     for (const text of [title, ...values.map(read)]) tr.insertCell().textContent = text
     return tr
   }))
+  get('metric-scope').textContent = result.usesExternalModels ? '频响和眼图包含已加载的通道模型。阻抗图显示 PCB 铜线。' : result.limits.length ?
+    '已按可建模的板内部分估算这些数值。待补项会影响整条通道的判断。' :
+    '已完成当前模型覆盖的板内通道估算。'
   const benchmark = values[0].order.some(line => line.benchmark)
   get('limitations').textContent = `分段传输线及过孔等效电路。${benchmark ? '匹配的截面使用已有二维场解校准。' : ''}` +
     `100 Ω 端口，PRBS15 及 ${values.map(item => item.risePs.toFixed(0)).join('/')} ps 假设边沿。` +
@@ -228,8 +283,13 @@ function render() {
       `${load.lengthMm ? ' · 支线 ' + load.lengthMm.toFixed(3) + ' mm' : ''}` +
       `${load.capacitancePf ? ' · 典型等效 ' + load.capacitancePf.toFixed(2) + ' pF' : ''}`)
   }
-  parts.push(...result.limits, ...result.conditions)
   get('coverage').replaceChildren(...parts.map(text => {
+    const li = document.createElement('li')
+    li.textContent = text
+    return li
+  }))
+  const findings = laneFindings(result)
+  get('findings').replaceChildren(...(findings.length ? findings : ['所用模型达到本次初筛所需覆盖。']).map(text => {
     const li = document.createElement('li')
     li.textContent = text
     return li
@@ -314,7 +374,7 @@ function renderChart() {
 
 function modeChanged(event) {
   if (event.target === resolution || event.target === refreshRate || event.target === customRefresh) pixelClock.value = ''
-  invalidateReport()
+  invalidateHdmiReport()
   updateMode()
   message(mode?.supported ? '档位已更新，请运行仿真。' : modeInfo.textContent, !mode?.supported)
 }
@@ -350,8 +410,8 @@ async function review(shown, config, apiKey) {
       lengthMm: channel.length, nyquistLossDb: channel.loss, upperLossDb: channel.upperLoss, clockLossDb: channel.clockLoss,
       eyeHeight: channel.eye?.height, eyeWidthUI: channel.eye?.width,
     }]))
-    const answer = await explainWithFallback(eda, config, { decision: result.verdict, mode: result.mode,
-      scope: 'PCB-only', upperLossMHz: result.upperLossMHz, lane: pair.lane, data }, apiKey)
+    const answer = await explainResult(eda, config, { decision: result.verdict, mode: result.mode,
+      scope: result.usesExternalModels ? 'PCB and selected channel models' : 'PCB-only', upperLossMHz: result.upperLossMHz, lane: pair.lane, data }, apiKey)
     if (active === shown) output.textContent = `${answer.model} · ${answer.text}`
   } catch (error) {
     if (active === shown) output.textContent = String(error?.message || error)
@@ -370,14 +430,14 @@ get('ai-review').addEventListener('click', async () => {
   try {
     const config = await getModelConfig(eda)
     if (active !== shown) return
-    if (!needsModelConsent(config.provider)) {
-      await review(shown, config)
+    if (config.provider === 'off') {
+      get('action-result').textContent = '配置联网 AI 后可解读。当前可直接查看板内初筛结果。'
       return
     }
     remoteReview = { shown, config }
     get('review-key-field').hidden = !usesApiKey(config.provider)
     get('review-destination').textContent = config.provider === 'codex' ? '本次仿真摘要将发送给 Codex 解读。' :
-      `填写密钥后，摘要将发送到 ${new URL(config.base).host} 的 ${config.model}。留空使用本机模型。`
+      `填写 API Key 后，摘要将发送到 ${new URL(config.base).host} 的 ${config.model}。`
     get('remote-review').hidden = false
     get(usesApiKey(config.provider) ? 'review-key' : 'review-submit').focus()
   } catch (error) {
@@ -392,6 +452,11 @@ get('remote-review').addEventListener('submit', event => {
   if (!remoteReview || remoteReview.shown !== active) return
   const { shown, config } = remoteReview
   const credential = get('review-key').value
+  if (usesApiKey(config.provider) && !credential.trim()) {
+    get('action-result').textContent = '请填写本次解读的 API Key。'
+    get('review-key').focus()
+    return
+  }
   clearRemoteReview()
   void review(shown, config, credential)
 })

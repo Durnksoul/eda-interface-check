@@ -37,7 +37,10 @@ export function parseNetlist(raw, liveNames) {
     const props = item.props || {}
     const ref = props.Designator || id
     const model = [props.DeviceName, props.FootprintName, props.Name, props.Value, props['Manufacturer Part']].filter(Boolean).join(' ')
-    const pins = Object.values(item.pinInfoMap || {}).filter(pin => names.has(pin.net))
-    return { ref, model, value: props.Value, partNumber: props['Supplier Part'], pins }
+    const allPins = Object.values(item.pinInfoMap || {})
+    const pins = allPins.filter(pin => names.has(pin.net))
+    return { ref, model, value: props.Value, partNumber: props['Supplier Part'],
+      manufacturer: props.Manufacturer, manufacturerPart: props['Manufacturer Part'],
+      footprint: props.FootprintName, pinCount: allPins.length, pins }
   })
 }

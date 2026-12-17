@@ -18,7 +18,7 @@ function message(text, error = false) {
 function updateControls() {
   const remote = usesApiKey(provider.value)
   const codex = provider.value === 'codex'
-  model.disabled = load.disabled = ['off', 'auto'].includes(provider.value)
+  model.disabled = load.disabled = provider.value === 'off'
   base.disabled = codex || model.disabled
   get('codex-connect').hidden = !codex
   get('api-key-field').hidden = !remote
@@ -26,8 +26,8 @@ function updateControls() {
   base.placeholder = defaultBase(provider.value)
   get('api-note').textContent = codex ?
     '先启动本机 Codex 桥接，再连接 ChatGPT 账号。保存后，扩展会自动把本地规则无法确认的候选网名和引脚关系发送给 Codex。模型留空使用默认模型。' : remote ?
-    '可用服务商的 HTTPS 地址或兼容网关。密钥只用于当次识别或解读，留空使用本机 AI。' :
-    '自动模式优先使用此前保存的本机模型，也会查找本机运行的 LM Studio 和 Ollama。';
+    '可用服务商的 HTTPS 地址或兼容网关。API Key 用于当次请求。' :
+    '使用板内规则识别高速信号。阻抗、扫频和眼图由本机 CPU 求解，可离线使用。'
 }
 
 provider.addEventListener('change', () => {
@@ -78,7 +78,7 @@ get('model-form').addEventListener('submit', async event => {
     const config = await saveModelConfig(eda, current())
     if (config.model) profiles[config.provider] = config
     apiKey.value = ''
-    message(config.provider === 'off' ? '已关闭 AI 识别和解读。' : config.provider === 'auto' ? '已启用本机 AI 自动选择。' :
+    message(config.provider === 'off' ? '已选择仅用板内规则识别。' :
       config.provider === 'codex' ? '已选择 Codex。打开「高速信号初筛」后可发起识别。' : `已选择 ${config.model}。`)
   } catch (error) {
     message(String(error?.message || error), true)

@@ -12,7 +12,7 @@
 
 ## 中文
 
-适用于嘉立创 EDA 专业版的高速信号板内初筛扩展。
+适用于嘉立创 EDA 专业版的高速信号板内初筛扩展。公开版本 v0.8 提供 v0.8.18 的嘉立创安装包。 [下载公开版](https://github.com/Durnksoul/eda-interface-check/releases/tag/v0.8)
 
 工具生态赛道参赛准备稿对应 PCB 信号仿真 v0.8.5。重点展示 PCB 网表识别、USB-C 两种插向的通道仿真，以及回流无法确认时如何给出有依据的档位结论。立项资格按主办方核定，早期差分网络助手及仿真功能的开发记录见 [开发时间线](DEVELOPMENT.md)。
 
@@ -22,9 +22,10 @@
 | --- | --- |
 | 直接导入 `.eext` | 嘉立创 EDA **专业版 4.1.105 至 4.x**。已连接到绘有走线的 PCB 编辑页。已通过 CLI 读取的是 4.1.128，较早 4.x 版本需要支持当前网表、圆弧和叠层 API。 |
 | 从源码构建 | Node.js 20 或以上版本和 npm。运行下方两条命令。直接导入已构建安装包时无需 Node.js。 |
-| 本机 AI 识别 | 启动 LM Studio 或 Ollama，下载并准备至少一个可生成文本的对话模型。LM Studio 启动本机服务并允许跨域，默认地址为 `http://127.0.0.1:1234/v1`。Ollama 保持本机服务运行，默认地址为 `http://127.0.0.1:11434`。 |
+| 板内规则识别与仿真 | 导入扩展即可离线使用。内置 CPU 求解器计算阻抗、扫频和眼图。 |
 | 联网 AI 识别 | 在「AI 模型」中保存支持的 HTTPS Base URL、格式和模型 ID。确认发送时填入有效 API Key。目标服务需支持跨域，嘉立创需允许该扩展外部交互。 |
 | 扩展内使用 Codex | 在同一台电脑安装 Node.js 和官方 Codex 程序，用 ChatGPT 账号完成 Codex 登录。启动项目内的本机桥接，然后在扩展中选择「Codex（ChatGPT 账号）」。 |
+| 原厂资料补模 | 安装 Poppler 的 `pdftotext` 并运行本版的 `npm run codex:bridge`。通过 AI 提取的器件资料还需配置联网 AI。KEMET 规格书可直接核对。使用内置、本机和在线目录模型无需 Poppler。 |
 | 桌面 Codex | 用支持 Codex 的 ChatGPT 账号登录桌面 App，在 Codex 中打开本地项目目录。安装含官方 CLI 的嘉立创 EDA 专业版桌面客户端并打开目标 PCB。具体步骤见下文。 |
 
 阻抗和眼图初筛需要板上实际走线、叠层（铜厚、介质厚度和介电常数）及相应的覆铜数据。扩展内置板内求解器。LTspice 或 ngspice 只用于复核导出的 HDMI SPICE 网表。手动添加和仿真可在无 AI 时使用。
@@ -38,7 +39,29 @@ npm run build
 
 在嘉立创 EDA 中打开 **高级 → 扩展管理器 → 导入**，选择 `插件输出目录/pcb-differential-assistant_v*.eext` 并启用。打开目标 PCB 后，从 **高级 → PCB信号仿真 → 高速信号初筛** 进入。若旧版 v0.3.0 使管理器打不开，按官方说明处理旧扩展后再导入新版。 [嘉立创 EDA 安装](https://prodocs.lceda.cn/cn/api/guide/how-to-install.html) · [错误恢复](https://prodocs.lceda.cn/cn/api/guide/error-handling.html)
 
-审核用 v0.8.5 请按上述命令构建。输出文件名为 `pcb-differential-assistant_v0.8.5.eext`。
+按上述命令构建本地测试包。当前输出为 `pcb-differential-assistant_v0.8.18.eext`。 [版本记录](CHANGELOG.md)
+
+### CPU 仿真与电脑配置
+
+扩展内置的数值求解器在**本机 CPU** 上运行。它用 PCB 的走线几何和叠层估算阻抗，把过孔、参考层开口和已知器件加入分段传输线模型，计算插入损耗、反射和归一化眼图。USB 2.0 的分叉回并网络用节点导纳求解。结果用于板内工程初筛。 [通道与眼图代码](src/hdmi-channel.mjs) · [USB 2.0 分支求解代码](src/usb2-network.mjs)
+
+USB 2.0 高速档可从 PCB 读取电源覆铜、独立铜填充、走线、焊盘和过孔，计算换层点到地的回流阻抗并计入两种插向的眼图。遇到相邻或下一层的有效参考铜时，按实际距离估算。报告会说明影响判档的剩余缺项。 [回流模型](MODEL-CATALOG.md#usb-20-回流证据--usb-20-return-path-evidence)
+
+单条通道的数值求解主要在一个 JavaScript 线程上执行。比较多个档位时，每档都会跑一次相应的求解，因此升级 CPU 优先看单核性能。更多核心有助于同时运行嘉立创 EDA、浏览器和其他程序。独立显卡可按 EDA 的图形显示需求选配。内置求解器只用 CPU，模拟阻抗、扫频和眼图可离线完成。 [档位比较代码](src/signal-app.mjs) · [嘉立创 EDA 专业版官方配置指南](https://prodocs.lceda.cn/cn/faq/others/)
+
+下面是本项目给 Windows 桌面用户的配置建议。最低档按小板、单通道和单档位估算选配，推荐档适合经常比较多个档位或反复计算整口。配置建议来自宿主软件要求和当前求解方式，具体耗时随 PCB、档位、仿真方向和分支复杂度变化。
+
+| 项目 | 最低建议 | 推荐配置 |
+| --- | --- | --- |
+| 系统 | Windows 10 或 11，64 位。嘉立创 EDA 专业版版本见上方安装条件 | Windows 11，64 位 |
+| CPU | 4 核级桌面 CPU，例如 Intel Core i3-12100。AM4 平台也可用 AMD Ryzen 5 5600G 这一档 | 台式机 Intel Core i5-12400 或 AMD Ryzen 5 7600；笔记本 AMD Ryzen 5 7640HS。均可选择同等级或更快的型号 |
+| 内存 | 8 GB，适合小板和单档位 | 16 GB；经常打开大 PCB 和多个程序时建议 32 GB |
+| 图形 | EDA 能正常渲染 PCB 的集显与驱动，例如上表 CPU 自带的集显 | 日常使用集显即可，按 EDA 画布渲染需求选配独显 |
+| 存储 | 128 GB 系统 SSD，并为项目、缓存和导出结果预留空间 | 单盘装系统和保存项目时建议 512 GB SSD |
+
+如果是为这项仿真新配台式机，优先考虑 **Ryzen 5 7600 + 16 GB 内存**。已有 **Core i5-12400 + 16 GB** 也属于推荐档。上述 CPU 是选型示例，未在这些配置上做同板、同档位的对比测速。 [Intel i3-12100](https://www.intel.com/content/www/us/en/products/sku/134584/intel-core-i312100-processor-12m-cache-up-to-4-30-ghz/specifications.html) · [Intel i5-12400](https://www.intel.com/content/www/us/en/products/sku/134586/intel-core-i512400-processor-18m-cache-up-to-4-40-ghz/specifications.html) · [AMD Ryzen 5 5600G](https://www.amd.com/en/support/downloads/drivers.html/processors/ryzen/ryzen-5000-series/amd-ryzen-5-5600g.html) · [AMD Ryzen 5 7600](https://www.amd.com/en/products/processors/desktops/ryzen/7000-series/amd-ryzen-5-7600.html) · [AMD Ryzen 5 7640HS](https://www.amd.com/en/products/processors/laptop/ryzen/7000-series/amd-ryzen-5-7640hs.html)
+
+联网 AI 在服务端执行候选高速信号识别和结果解读。本表覆盖嘉立创 EDA 和内置 CPU 求解器。
 
 ### 三个可运行的仿真用例
 
@@ -78,13 +101,24 @@ npm run build
 
 **USB 2.0 高速回流证据**。对可定位的电源参考支路，报告由信号过孔和实际焊盘坐标算出的路径长度及传播时延下界、直线投影的同网覆铜比例。覆盖比例表征投影范围，实际铜路可能绕行或换层。对可识别的 BORN C152024 保护管显示按标称结电容算出的理想容抗，对 BHFUSE C883112 保险丝显示数据表的直流电阻参数和后级并联电容标称值。远端支路作为独立证据展示，整条回流的高频阻抗仍需要分布参数模型或实际测量。[C152024 参数](https://jlcpcb.com/partdetail/BORN-BDFN2C051V/C152024) · [BHFUSE BSMD0805 参数](https://datasheet.lcsc.com/datasheet/pdf/37ba15b8f21d7cb6355030343da3669a.pdf#page=2)
 
-**保护器件**。内置 RCLAMP0524P、0402ESDA-05N 和 ESD5344D 的等效电容/寄生模型。报告中的典型与保守电容用于比较余量。保守假设值可高于资料表中的典型值。 [RCLAMP0524P](https://file.elecfans.com/web1/M00/ED/12/o4YBAGCKTdGAP8YxAG8cA9AKB8k447.pdf#page=2) · [0402ESDA-05N](https://www.lcsc.com/product-detail/Diodes-ESD_Bourne-Semicon-Shenzhen-0402ESDA-05N_C316049.html)
+**保护器件**。内置 RCLAMP0524P、RClamp0524PA（C40960）、0402ESDA-05N 和 ESD5344D 的等效电容/寄生模型。RClamp0524PA 的保护负载只加在数据手册列出的输入引脚，配对时使用 0.30 pF 典型值和 0.40 pF 上限。封装电感采用等效估计。HDMI 整口和比较表展示已计算的损耗、阻抗和眼图指标，同时交代影响结论的缺项。 [RClamp0524PA 数据手册](https://datasheet.lcsc.com/lcsc/1809200030_SEMTECH-RClamp0524PATCT_C40960.pdf#page=2) · [0402ESDA-05N](https://www.lcsc.com/product-detail/Diodes-ESD_Bourne-Semicon-Shenzhen-0402ESDA-05N_C316049.html)
 
 ### AI 模型
 
-在 **高级 → PCB信号仿真 → AI 模型 → 配置模型与 API…** 可选择 Codex、OpenAI 兼容 Chat Completions、OpenAI Responses、Claude Messages、LM Studio 或 Ollama。联网 API 格式接受服务商或兼容网关的 HTTPS Base URL，可以读取模型列表，也可以直接填模型 ID。
+在 **高级 → PCB信号仿真 → AI 模型 → 配置模型与 API…** 可选择 Codex、OpenAI 兼容 Chat Completions、OpenAI Responses、Claude Messages，或「仅用板内规则」。联网 API 格式接受服务商或兼容网关的 HTTPS Base URL，可以读取模型列表，也可以直接填模型 ID。
 
-打开面板或重新读取 PCB 时，先按本地规则列出网表核对过的候选。选中的网络无法识别时，会按选线范围自动补认。整板读取时，自动补认只处理还有高速信号线索的未知网络。选定 Codex 或本机文本模型后，补认会自动运行。选择需要 API Key 的服务时，面板会提示填写本次密钥。选择「关闭 AI」后，仍可用本地规则和手动添加。HDMI 结果页的 AI 解读提交的是仿真摘要。
+打开面板或重新读取 PCB 时，先按本地规则列出网表核对过的候选。选定 Codex 后，自动补认只处理选中的未知网络或还有高速信号线索的未知网络。使用其他联网 API 时，在面板确认目标并输入当次 API Key。没有联网配置或密钥留空时，继续使用板内规则。HDMI 结果页可将仿真摘要交给所选联网 AI 解读。
+
+### 仿真模型库与 AI 补模
+
+v0.8.18 在线库使用扩充目录，支持下载 ESD 和串联 R/C/L。KEMET MLCC 可经同意自动按完整料号查证原厂规格书。使用「查找模型」中的资料读取功能前，请从本版源码重启本机桥接。
+
+在高速信号初筛中展开「通道模型（IBIS / S 参数）」，上传本机文件，绑定 PCB 端点后运行初筛。模型仅在当前信号和窗口使用。R、C、L 串联标称值补模需用本版桥接。 [模型覆盖和限制](MODEL-CATALOG.md)
+
+- **高级 → PCB信号仿真 → 仿真模型库**提供内置、本机和在线三个页签。按料号、厂家或封装搜索，查看参数、引脚、原厂资料和验证状态。本机页支持导入、导出和预览投稿，在线页可把审核过的模型下载到本机。仿真优先使用内置、本机和已缓存的在线目录。
+- 在「高速信号初筛」报告的「器件模型」中查看缺项，选择兼容模型重算当前通道，或点击「查找模型…」与「同意联网，使用 AI 补模」。扩展仅把厂商、料号、焊盘编号和原厂表格片段提供给所选 AI，核对封装、引脚、参数和来源后由你确认保存。同料号、封装和接法可离线复用。
+- 补模前安装 Poppler，将 `pdftotext` 加到 PATH，终端运行 `pdftotext -v` 检查。也可设置 `PCB_PDFTOTEXT_BIN` 指向可执行文件。使用此版本源码启动 `npm run codex:bridge` 并允许扩展外部交互。选 Codex 时需要完成其登录，选 OpenAI 或 Claude 时输入本次请求的 API Key。无法自动定位原厂 PDF 时，可以粘贴官方 PDF 地址。 [模型和来源](MODEL-CATALOG.md) · [Poppler](https://poppler.freedesktop.org/)
+- 投稿前核对公开预览，在 GitHub 手动提交 Issue，再回扩展填编号。状态根据真实 Issue 和审核后进入在线目录的记录显示。在线目录的构建与部署说明见 [模型目录](MODEL-CATALOG.md#目录构建与投稿--catalog-build-and-submissions)。
 
 扩展记住各格式的地址和模型，密钥仅用于当前请求。嘉立创扩展需允许外部交互，目标服务也要支持跨域。不同 AI 模型负责文字解读，阻抗、眼图和工程初筛由板内求解器计算。
 
@@ -172,8 +206,9 @@ A JLCEDA Pro extension for board-only high-speed signal screening.
 
 - **Install an existing `.eext`**. JLCEDA Pro 4.1.105 through 4.x with the target PCB open. The live CLI was checked on 4.1.128. Older builds must expose the required PCB APIs for netlists, arcs, and stackups.
 - **Build from source**. Node.js 20+ and npm. The installed extension includes its numerical solver. LTspice or ngspice is optional for checking exported HDMI decks.
-- **Local AI**. Run LM Studio or Ollama with a downloaded text model and a reachable loopback API. Enable cross-origin access when required by the local service. Manual entry remains available without AI.
-- **Remote AI**. Save the HTTPS API URL, format, and model ID in **AI 模型**. Confirm the destination and enter a key when running recognition. A blank key uses the local model fallback.
+- **Offline screening**. Import the extension to use board rules and the built-in CPU solver. Manual signal entry is available in the screening panel.
+- **Remote AI**. Save the HTTPS API URL, format, and model ID in **AI 模型**. Confirm the destination and enter a key when running recognition. With a blank key, board rules continue to identify signals.
+- **AI part completion**. Install Poppler's `pdftotext`, run this version's local bridge, and configure a hosted AI model. Built-in, local, and reviewed catalog records load without Poppler.
 - **Codex desktop integration**. Sign in with an eligible ChatGPT account, such as ChatGPT Plus, and open the local project folder in Codex. Install JLCEDA Pro with the official CLI and check the connection with `lceda-pro doctor`.
 
 PCB screening requires actual routed copper, reference pours, and the board stackup parameters.
@@ -185,7 +220,29 @@ npm run build
 
 In JLCEDA Pro, open **Advanced → Extension Manager → Import**. Import `插件输出目录/pcb-differential-assistant_v*.eext` and enable it. Open a PCB, then choose **Advanced → PCB信号仿真 → 高速信号初筛**. If v0.3.0 prevents the Extension Manager from opening, use the official recovery instructions before importing the update. [EasyEDA Pro error handling](https://prodocs.lceda.cn/en/api/guide/error-handling.html)
 
-Build the v0.8.5 review package with the commands above. The GPT‑5.6 Terra online fixture identified a synthetic MIPI CSI‑2 data pair. [Reproduction and results](MODEL-VERIFICATION.md) · [Acceptance](ACCEPTANCE.md) · [Development history](DEVELOPMENT.md)
+The v0.8 public release includes the v0.8.18 EasyEDA extension package. The commands above build the same extension version from source. [Download the public release](https://github.com/Durnksoul/eda-interface-check/releases/tag/v0.8) · [Reproduction and results](MODEL-VERIFICATION.md) · [Acceptance](ACCEPTANCE.md) · [Development history](DEVELOPMENT.md) · [Changelog](CHANGELOG.md)
+
+### CPU simulation and hardware requirements
+
+The bundled numerical solver runs locally on the **CPU**. It estimates impedance from the PCB geometry and stackup, then uses segmented transmission lines and equivalent models for vias, reference-plane gaps, and supported components to calculate insertion loss, reflection, and normalized eye diagrams. USB 2.0 split-and-rejoin networks use nodal admittance analysis. These calculations support board-level engineering screening. [Channel and eye solver](src/hdmi-channel.mjs) · [USB 2.0 branch solver](src/usb2-network.mjs)
+
+USB 2.0 High Speed extracts power pours, standalone copper fills, traces, pads and vias. The calculated transition return impedance contributes to the eye diagrams for both orientations. Nearby copper and backing layers are estimated from their board geometry. The report identifies missing inputs that still affect the verdict. [Return-path models](MODEL-CATALOG.md#usb-20-回流证据--usb-20-return-path-evidence)
+
+A channel solve runs mainly on one JavaScript thread. A preset comparison repeats the calculation for each preset, so prioritize single-core performance for shorter solve times. More cores help when JLCEDA Pro, a browser, and other applications are open together. A dedicated GPU is optional for the solver, and graphics hardware should be chosen to suit JLCEDA Pro rendering. The numerical calculations can run offline. [Preset comparison code](src/signal-app.mjs) · [Official JLCEDA Pro hardware guidance](https://prodocs.lceda.cn/cn/faq/others/)
+
+These project recommendations cover a Windows desktop installation. The suggested minimum is for smaller boards and one channel at one preset. The recommended tier is for frequent preset comparisons and full-port checks. Runtime depends on board geometry, presets, transmit directions, and branch complexity.
+
+| Item | Suggested minimum | Recommended |
+| --- | --- | --- |
+| OS | 64-bit Windows 10 or 11. See the installation section for the required JLCEDA Pro version | 64-bit Windows 11 |
+| CPU | Quad-core desktop class, such as Intel Core i3-12100. AMD Ryzen 5 5600G is an AM4 example | Intel Core i5-12400 or AMD Ryzen 5 7600 for desktops. AMD Ryzen 5 7640HS for laptops. A comparable or faster processor is also suitable |
+| RAM | 8 GB for smaller boards and single presets | 16 GB, or 32 GB for larger boards with several applications open |
+| Graphics | Integrated graphics and drivers that can render PCBs in JLCEDA Pro, such as the integrated graphics on the listed CPUs | Integrated graphics for routine use. Choose a dedicated GPU according to JLCEDA Pro canvas rendering needs |
+| Storage | 128 GB system SSD, with room for projects, caches, and exports | 512 GB SSD if the OS and projects share one drive |
+
+**Ryzen 5 7600 with 16 GB RAM** is the suggested desktop starting point for a new build. An existing **Core i5-12400 with 16 GB** is in the recommended tier. These are configuration examples. Comparative timings for the same PCB and presets on these CPUs are pending. [Intel i3-12100](https://www.intel.com/content/www/us/en/products/sku/134584/intel-core-i312100-processor-12m-cache-up-to-4-30-ghz/specifications.html) · [Intel i5-12400](https://www.intel.com/content/www/us/en/products/sku/134586/intel-core-i512400-processor-18m-cache-up-to-4-40-ghz/specifications.html) · [AMD Ryzen 5 5600G](https://www.amd.com/en/support/downloads/drivers.html/processors/ryzen/ryzen-5000-series/amd-ryzen-5-5600g.html) · [AMD Ryzen 5 7600](https://www.amd.com/en/products/processors/desktops/ryzen/7000-series/amd-ryzen-5-7600.html) · [AMD Ryzen 5 7640HS](https://www.amd.com/en/products/processors/laptop/ryzen/7000-series/amd-ryzen-5-7640hs.html)
+
+Hosted AI performs signal recognition and explains results. The table covers JLCEDA Pro and the bundled CPU solver.
 
 ### Features and limits
 
@@ -203,7 +260,7 @@ Reports distinguish “expected to work,” “expected not to work,” “expec
 
 **Other interfaces and presets** include USB 2.0 LS/FS/HS, USB 3.x 5/10 Gb/s per lane and dual-lane presets, SATA 1.5/3/6 Gb/s, MIPI CSI/DSI D-PHY at 0.5–9 Gb/s per lane, 7:1 panel LVDS at 25–148.5 MHz pixel clocks, DP/eDP RBR–UHBR20, PCIe Gen 1–5, and Ethernet MDI and RGMII at 10/100/1000 Mb/s. See [the preset definitions and CLI IDs](src/signal-modes.mjs).
 
-**Model coverage**. The solver follows outer-layer lines, arcs, pads, and through vias. It models series resistors and coupling capacitors, open stubs, simple loaded branches, and RCLAMP0524P, 0402ESDA-05N, and ESD5344D protection devices. It samples return-plane openings, searches up to 2.5 mm laterally for known ground copper, and estimates via parasitics from the stackup, clearance, and nearest return via. Typical and conservative cases indicate sensitivity. Complex branching and missing geometry or models are reported explicitly.
+**Model coverage**. The solver follows outer-layer lines, arcs, pads, and through vias. It models series resistors and coupling capacitors, open stubs, simple loaded branches, and RCLAMP0524P, RClamp0524PA (C40960), 0402ESDA-05N, and ESD5344D protection devices. It samples return-plane openings and estimates via parasitics. HDMI screening displays calculated metrics alongside the missing models or geometry and the conditions that affect the verdict. [RClamp0524PA data sheet](https://datasheet.lcsc.com/lcsc/1809200030_SEMTECH-RClamp0524PATCT_C40960.pdf#page=2)
 
 **Link conditions**. USB 2.0 is screened in both directions. USB 3.x Gen 1 includes a reference equalizer sensitivity case. D-PHY covers HS signaling and applies the 1 Gb/s per lane limit when it sees a GM8775C endpoint. Ethernet MDI results cover the selected copper segment. RGMII lists detected RTL8211F delay straps and the remaining firmware and setup/hold checks. PHY reference clock presets cover 25 and 125 MHz. [USB-IF reference equalizer](https://www.usb.org/sites/default/files/USB_Superspeed_Equalizer_Design_Guidelines_2011-06-10.pdf#page=9) · [TI RGMII timing](https://www.ti.com/lit/an/snla243/snla243.pdf)
 
@@ -215,11 +272,22 @@ Reports distinguish “expected to work,” “expected not to work,” “expec
 
 ### AI models
 
-Open **Advanced → PCB信号仿真 → AI 模型 → 配置模型与 API…**. Choose Codex, OpenAI-compatible Chat Completions, OpenAI Responses, Claude Messages, LM Studio, or Ollama. For an API provider, enter its HTTPS Base URL and a model ID. Enter a key to fetch the model list if supported.
+Open **Advanced → PCB信号仿真 → AI 模型 → 配置模型与 API…**. Choose Codex, OpenAI-compatible Chat Completions, OpenAI Responses, Claude Messages, or board rules only. For an API provider, enter its HTTPS Base URL and a model ID. Enter a key to fetch the model list if supported.
 
-The panel shows the remote recognition destination before submission. Recognition uses routed net names, component references, abbreviated part details and pin connections. An API key is used only for the current request. With no online API configured or a blank key, the extension tries the saved local model and then locally running LM Studio or Ollama. An explicit AI-off selection disables detection and interpretation.
+The panel lists rule-based results first. When configured, Codex reviews unresolved high-speed candidates. For the other API formats, confirm the destination and enter a key for the current request. Recognition uses routed net names, component references, abbreviated part details and pin connections. Board rules continue to work with a blank key or no AI configuration.
 
 The extension saves base URLs and model IDs by format. HDMI result interpretation submits the screening verdict and summary numbers after confirmation. External interaction permission and service-side CORS support are required. The numerical solver calculates the screening result.
+
+### Simulation model library and AI part completion
+
+v0.8.18 uses the expanded feed with ESD and nominal series R/C/L downloads. KEMET MLCC documentation can be checked by full part number after approval. Restart the bridge from this version before using document lookup.
+
+In the screening panel, open **通道模型（IBIS / S 参数）**. Select local files and the PCB terminal before running a simulation. The mapping applies to the current signal and window. Restart the bridge from this version for series R/C/L completion. [Coverage and limitations](MODEL-CATALOG.md)
+
+- Open **Advanced → PCB信号仿真 → 仿真模型库**. Search the Built-in, Local and Online tabs by manufacturer, part number or package. The library supports JSON import and export, local download of reviewed records, and submission previews. The solver looks at built-in, local and cached reviewed records in that order.
+- Open **器件模型** in the screening report to choose a compatible model for the current run or approve an online lookup. The extension sends the manufacturer, part number, pad numbers and public data-sheet excerpts to the selected AI. It checks the package, pin assignment, values and source pages. After confirmation, it saves the model locally and reruns the channel. The same part, package and pin assignment can reuse it offline.
+- For AI completion, add Poppler's `pdftotext` to PATH and run `pdftotext -v`, or point `PCB_PDFTOTEXT_BIN` to the executable. Run `npm run codex:bridge` from this version's source and enable external interaction in JLCEDA. Use an authenticated Codex session or a per-request OpenAI or Claude API key. You can paste a direct official PDF URL if automatic lookup fails. [Model catalog](MODEL-CATALOG.md) · [Poppler](https://poppler.freedesktop.org/)
+- To contribute a model, review the draft and submit it on GitHub, then enter the resulting Issue number in the library. Issue verification and inclusion in the reviewed catalog drive the status. [Catalog build and submissions](MODEL-CATALOG.md#目录构建与投稿--catalog-build-and-submissions)
 
 #### Use Codex inside the JLCEDA extension
 

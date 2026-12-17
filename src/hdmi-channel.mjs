@@ -1,5 +1,7 @@
+import { compileChannelModels } from './channel-models.mjs'
 import { microstrip } from './microstrip.mjs'
 import { defaultHdmiMode, tmdsUnavailable } from './hdmi-mode.mjs'
+import { hdmiEndpointCheck, hdmiEndpointVerdict } from './hdmi-endpoints.mjs'
 
 import { appendLoadedLine, localizedLoads, returnCoverage, returnGeometry, RETURN_SEARCH_MM } from './channel-discontinuities.mjs'
 
@@ -90,9 +92,10 @@ function chain(parts, f, w) {
   const root = Math.sqrt(f)
   let a = [1, 0], b = [0, 0], c = [0, 0], d = [1, 0]
   for (const part of parts) {
-    if (['L', 'R', 'Cs', 'series'].includes(part.type)) {
+    if (['L', 'R', 'Cs', 'series', 'returnZ'].includes(part.type)) {
       const z = part.type === 'L' ? [0, w * part.value] :
         part.type === 'R' ? [part.value, 0] : part.type === 'Cs' ? [0, -1 / (w * part.value)] :
+          part.type === 'returnZ' ? scale(part.impedance(f), part.coupling / (1 + (1e7 / f) ** 2)) :
           [part.r, w * part.l - (part.c ? 1 / (w * part.c) : 0)]
       b = plus(b, mul(a, z))
       d = plus(d, mul(c, z))
@@ -117,11 +120,16 @@ function chain(parts, f, w) {
   return [a, b, c, d]
 }
 
-function branchAdmittance(part, f, w) {
+export function branchAdmittance(part, f, w) {
   const capacitive = part.c ? div([0, w * part.c], [1 - w * w * part.l * part.c, 0.25 * w * part.c]) : [0, 0]
   const yLoad = plus(capacitive, [part.r ? 1 / part.r : 0, w * part.pad])
   const [a, b, c, d] = chain(part.lines, f, w)
   return scale(div(plus(c, mul(d, yLoad)), plus(a, mul(b, yLoad))), part.factor)
+}
+
+export function twoPortAdmittance(parts, frequency) {
+  const [a, b, , d] = chain(parts, frequency, 2 * Math.PI * frequency)
+  return [div(d, b), div([-1, 0], b), div(a, b)]
 }
 
 export function transfer(parts, frequency, reference = ZREF, termination) {
@@ -131,11 +139,13 @@ export function transfer(parts, frequency, reference = ZREF, termination) {
   const sum = plus(plus(a, scale(b, 1 / reference)), plus(scale(c, reference), d))
   const s11 = div(plus(plus(a, scale(b, 1 / reference)), plus(scale(c, -reference), scale(d, -1))), sum)
   const s21 = div([2, 0], sum)
-  if (!termination) return { s11, s21 }
+  const s22 = div(plus(plus(scale(a, -1), scale(b, 1 / reference)), plus(scale(c, -reference), d)), sum)
+  const scattering = { s11, s21, s12: s21, s22 }
+  if (!termination) return scattering
   const yLoad = [termination.loadOhms ? 1 / termination.loadOhms : 0, w * (termination.loadF ?? 0)]
   const inputVoltage = plus(a, mul(b, yLoad))
   const inputCurrent = plus(c, mul(d, yLoad))
-  return { s11, s21, voltage: div([1 + termination.sourceOhms * yLoad[0], 0], plus(inputVoltage, scale(inputCurrent, termination.sourceOhms))) }
+  return { ...scattering, voltage: div([1 + termination.sourceOhms * yLoad[0], 0], plus(inputVoltage, scale(inputCurrent, termination.sourceOhms))) }
 }
 
 function fft(real, imag, inverse = false) {
@@ -187,7 +197,8 @@ export function makeEye(parts, timing, reference = ZREF, termination) {
   const dt = timing.ui / samples
   for (let i = 0; i <= n / 2; i++) {
     const f = i / (n * dt)
-    const response = f <= timing.eyeBandwidth ? transfer(parts, f, reference, termination) : null
+    const response = f <= timing.eyeBandwidth ?
+      (timing.sampleResponse ? timing.sampleResponse(f) : transfer(parts, f, reference, termination)) : null
     const raw = response ? response.voltage || response.s21 : [0, 0]
     const [re, im] = response && timing.eq ? mul(raw, usbReferenceEq(f, timing.ui)) : raw
     const rolloff = Math.exp(-0.5 * (2 * Math.PI * f * timing.risePs * 1e-12 / 2.5631) ** 2)
@@ -201,7 +212,7 @@ export function makeEye(parts, timing, reference = ZREF, termination) {
     }
   }
   fft(real, imag, true)
-  const delay = parts.reduce((sum, part) => sum + (part.type === 'line' ? part.length * part.td : 0), 0)
+  const delay = timing.delay ?? parts.reduce((sum, part) => sum + (part.type === 'line' ? part.length * part.td : 0), 0)
   const shift = Math.round(delay / dt)
   const offset = timing.recoverClock ? -samples : 0
   const phases = timing.recoverClock ? 3 * samples : samples
@@ -241,26 +252,36 @@ function usbReferenceEq(f, ui) {
 
 const sweepEndHz = mode => Math.max(6e9, 3 * mode.nyquistMHz * 1e6)
 
-export function simulateHdmi(layout, lane, mode = defaultHdmiMode, plotData = true) {
+export function simulateHdmi(layout, lane, mode = defaultHdmiMode, plotData = true, models) {
   if (!mode.supported) throw new Error(tmdsUnavailable)
   const nyquist = mode.nyquistMHz * 1e6
   const ui = 1 / (mode.requiredTmdsLaneGbps * 1e9)
   const upperLossHz = Math.max(3e9, 3 * nyquist)
   const sweepMaxHz = sweepEndHz(mode)
+  const eyeBandwidth = Math.max(12e9, 6 * nyquist)
+  const external = compileChannelModels(models, layout, true, ZREF,
+    { low: 1e6, high: lane === 'CLK' ? sweepMaxHz : Math.max(sweepMaxHz, eyeBandwidth) })
   const cases = Object.fromEntries(Object.entries(scenarios).map(([key, scenario]) => {
     const { parts, order, length } = makeChannel(layout, scenario)
     const prepared = prepare(parts, scenario)
+    const responseAt = frequency => {
+      const pcb = transfer(prepared, frequency)
+      return external ? external.wrap(pcb, scenario.stress, frequency, undefined, external.reverseForward) : pcb
+    }
     const sweep = plotData ? Array.from({ length: 161 }, (_, i) => {
       const frequency = 10e6 * ((sweepMaxHz / 10e6) ** (i / 160))
-      const result = transfer(prepared, frequency)
+      const result = responseAt(frequency)
       return { frequency, s11: db(result.s11), s21: db(result.s21) }
     }) : undefined
-    const atNyquist = transfer(prepared, nyquist)
-    const at3G = transfer(prepared, 3e9)
-    const upperLoss = upperLossHz === 3e9 ? -db(at3G.s21) : -db(transfer(prepared, upperLossHz).s21)
-    const clockLoss = -db(transfer(prepared, mode.clockMHz * 1e6).s21)
+    const atNyquist = responseAt(nyquist)
+    const at3G = responseAt(3e9)
+    const upperLoss = upperLossHz === 3e9 ? -db(at3G.s21) : -db(responseAt(upperLossHz).s21)
+    const clockLoss = -db(responseAt(mode.clockMHz * 1e6).s21)
     const risePs = Math.min(scenario.rise, ui * 1e12 * (key === 'typical' ? 0.30 : 0.45))
-    const eye = lane === 'CLK' ? null : makeEye(prepared, { ui, risePs, eyeBandwidth: Math.max(12e9, 6 * nyquist), plotData })
+    const eye = lane === 'CLK' ? null : makeEye(prepared, { ui, risePs, eyeBandwidth, plotData,
+      ...(external ? { sampleResponse: responseAt, delay: external.delay +
+        prepared.reduce((sum, part) => sum + (part.type === 'line' ? part.length * part.td : 0), 0) } : {}),
+    })
     if (![db(atNyquist.s21), upperLoss, clockLoss, ...(eye ? [eye.height, eye.width] : [])].every(Number.isFinite)) {
       throw new Error('通道仿真未得到有限结果。')
     }
@@ -271,32 +292,50 @@ export function simulateHdmi(layout, lane, mode = defaultHdmiMode, plotData = tr
     ground: span.lines.filter(line => line.ground).reduce((sum, line) => sum + line.length, 0),
     length: span.length, nets: [...new Set(span.lines.map(line => line.ref).filter(Boolean))] }));
   const coverage = returnCoverage(layout.spans)
+  const longest = cases.typical.order.reduce((best, section) =>
+    Number.isFinite(section.ohms) && (!best || section.length > best.length) ? section : best, null)
+  const longestImpedanceSection = longest ? { lengthMm: longest.length, ohms: longest.ohms, layer: longest.layer } : null
   const missing = [...(layout.loading ?? [])]
+  const unmodeledPads = layout.unmodeledPads ?? []
+  const padLimits = unmodeledPads.map(({ ref, pin, net, reason }) => {
+    const name = [ref || '未识别器件', pin && `焊盘 ${pin}`, net].filter(Boolean).join(' · ')
+    return name + (reason === 'unlocated' ? ' 未能定位到读取的铜线。' : ' 已定位到铜线，缺少电气模型。')
+  })
   const limits = [
     ...(coverage.unresolvedMm + coverage.branchUnresolvedMm > 0.2 ?
       [`有开口在距走线 ${RETURN_SEARCH_MM} mm 内找不到可核对的地铜。`] : []),
-    ...(missing.length ? ['缺少器件或焊盘模型：' + missing.join('、')] : []),
+    ...new Set(padLimits.length ? padLimits : missing.length ? ['缺少器件或焊盘模型：' + missing.join('、')] : []),
     ...(layout.vias.some(via => !via.antipad || via.returnDistance === null || via.returnDistance > 3) ?
       ['有换层过孔缺少可核对的回流孔或避空。'] : []),
   ]
   const insufficient = limits.length > 0
-  const eye = cases.stress.eye
-  const passes = lane === 'CLK' ? cases.stress.clockLoss <= 3 :
-    eye.height >= 0.70 && eye.width >= 0.55 && cases.stress.loss <= 3
+  const { eye, loss, clockLoss } = cases.stress
+  const failedChecks = lane === 'CLK' ? (clockLoss > 3 ? ['时钟插损超过 3 dB。'] : []) : [
+    ...(loss > 3 ? ['Nyquist 插损超过 3 dB。'] : []),
+    ...(eye.height < 0.70 ? ['眼高低于 70%。'] : []),
+    ...(eye.width < 0.55 ? ['眼宽低于 0.55 UI。'] : []),
+  ]
   const conditions = [
+    ...(external?.conditions ?? []),
     ...(mode.link === 'tmds-scdc' ? ['两端须支持 SCDC 和 TMDS 扰码。'] : []),
     ...(mode.color === 'y420' ? ['两端和 EDID 须支持 YCbCr 4:2:0。'] : []),
   ]
-  const decision = insufficient ? 'unknown' : !passes ? 'fails' : conditions.length ? 'conditional' : 'works'
+  const pcbDecision = insufficient ? 'unknown' : failedChecks.length ? 'fails' : conditions.length ? 'conditional' : 'works'
+  const endpointCheck = hdmiEndpointCheck(layout.endpoint, mode)
+  const decision = endpointCheck?.decision === 'fails' ? 'fails' :
+    endpointCheck?.decision === 'conditional' && pcbDecision === 'works' ? 'conditional' : pcbDecision
   const verdict = { works: '预计能用（板内初筛）', conditional: '满足所列条件时预计能用',
-    fails: '预计不能用（板内初筛）', unknown: '数据不足，无法判断能否使用' }[decision]
+    fails: endpointCheck?.decision === 'fails' ? hdmiEndpointVerdict : external ? '预计不能用（按所选通道模型）' : '预计不能用（板内初筛）',
+    unknown: '数据不足，无法判断能否使用' }[decision]
   let start = 0
   const loading = layout.spans.flatMap(span => {
     const items = localizedLoads(span, true, false).map(({ part, ...load }) => ({ ...load, at: start + load.at }))
     start += span.length
     return items
   })
-  return { cases, summary, coverage, loading, limits, conditions, verdict, decision, mode, upperLossMHz: upperLossHz / 1e6, sweepMaxMHz: sweepMaxHz / 1e6 }
+  return { cases, summary, coverage, longestImpedanceSection, loading, limits, unmodeledPads, failedChecks, conditions, verdict, decision, mode,
+    pcbDecision, ...(external ? { usesExternalModels: true } : {}), ...(endpointCheck ? { endpointCheck } : {}),
+    upperLossMHz: upperLossHz / 1e6, sweepMaxMHz: sweepMaxHz / 1e6 }
 }
 
 export function exportHdmiSpice(layout, mode = defaultHdmiMode) {

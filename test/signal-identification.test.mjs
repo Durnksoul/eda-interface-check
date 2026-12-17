@@ -4,6 +4,7 @@ import { buildSignal, findSignalsNeedingAi, identificationInput, identifyLocalSi
 import { simulateSignal } from '../src/signal-channel.mjs'
 import { resolveSignalMode } from '../src/signal-modes.mjs'
 import { run } from '../cli/eda-tools.mjs'
+import { getModelConfig, getModelProfiles, saveModelConfig } from '../src/ai-models.mjs'
 
 const board = { uuid: 'fixture-board', parentProjectUuid: 'fixture-project' }
 const components = {
@@ -236,22 +237,39 @@ test('a routed pair with conflicting local protocol hints is handed to AI instea
   assert.deepEqual(findSignalsNeedingAi(inventory, result.candidates), names)
 })
 
-test('blank API key uses loopback without contacting the configured remote host', async () => {
+test('no online configuration or blank credentials use rules without any model request', async () => {
   const api = fixture()
   const inventory = await loadSignalInventory(api)
-  const visited = []
-  api.sys_ClientUrl = { request: async (url, method, body, { headers }) => {
-    visited.push(url)
-    assert.equal(new URL(url).hostname, '127.0.0.1')
-    assert.equal(headers.Authorization, undefined)
-    return { ok: true, json: async () => method === 'GET' ? { data: [
-      { id: 'text-embedding-model' }, { id: 'my-local-model' },
-    ] } :
-      { choices: [{ message: { content: '{"signals":[]}' } }] } }
-  } }
-  const detected = await identifySignals(api, inventory, { provider: 'openai', base: 'https://model.example/v1', model: 'remote' }, '')
-  assert.equal(detected.model, 'my-local-model')
-  assert.equal(visited.length, 2)
+  let requests = 0
+  api.sys_ClientUrl = { request: async () => { requests++; throw new Error('unexpected request') } }
+  const expected = { ...identifyLocalSignals(inventory), localOnly: true }
+  assert.ok(expected.candidates.some(candidate => candidate.protocol === 'usb2'))
+  assert.deepEqual(await identifySignals(api, inventory, await getModelConfig(api)), expected)
+  for (const provider of ['openai', 'responses', 'claude']) {
+    const config = { provider, base: 'https://model.example/v1', model: 'remote' }
+    assert.deepEqual(await identifySignals(api, inventory, config, '   '), expected)
+  }
+  assert.equal(requests, 0)
+})
+
+test('legacy local model settings become rules-only and retain inactive online profiles', async () => {
+  const api = fixture()
+  let stored
+  api.sys_Storage = {
+    getExtensionUserConfig: async () => stored,
+    setExtensionUserConfig: async (_key, value) => { stored = value; return true },
+  }
+  const remote = { provider: 'responses', base: 'https://api.openai.com/v1', model: 'remote' }
+  const off = { provider: 'off', base: '', model: '' }
+  for (const provider of ['auto', 'ollama', 'lmstudio']) {
+    const legacy = { provider, base: 'http://127.0.0.1', model: 'legacy-model' }
+    stored = { selected: legacy, lastLocal: legacy, profiles: { [provider]: legacy, responses: remote } }
+    assert.deepEqual(await getModelProfiles(api), { selected: off, profiles: { responses: remote } })
+    await saveModelConfig(api, off)
+    assert.deepEqual(stored, { selected: off, profiles: { responses: remote } })
+  }
+  await saveModelConfig(api, remote)
+  assert.deepEqual(await getModelConfig(api), remote)
 })
 
 test('screening reports the unconfirmed reference length and its decision threshold', () => {

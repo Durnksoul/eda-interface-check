@@ -25,6 +25,7 @@
       <div class="impedance-card">
         <h2 id="hdmi-verdict"></h2>
         <p id="hdmi-summary" class="field-note"></p>
+        <p id="hdmi-metric-scope" class="field-note"></p>
         <table class="impedance-table">
           <thead><tr><th scope="col">差分通道指标</th><th scope="col">典型参数</th><th scope="col">较保守参数</th></tr></thead>
           <tbody id="hdmi-metrics"></tbody>
@@ -37,7 +38,7 @@
         <form id="hdmi-remote-review" class="impedance-card" hidden>
           <p id="hdmi-review-destination" class="field-note"></p>
           <div class="hdmi-select">
-            <label id="hdmi-review-key-field">API Key（留空使用本机 AI）<input id="hdmi-review-key" type="password" autocomplete="off" spellcheck="false"></label>
+            <label id="hdmi-review-key-field">API Key（仅用于本次解读）<input id="hdmi-review-key" type="password" autocomplete="off" spellcheck="false"></label>
             <button class="primary" id="hdmi-review-submit" type="submit">开始解读</button>
           </div>
         </form>
@@ -59,17 +60,22 @@
       <div class="impedance-card">
         <h2>板内路径与回流</h2>
         <ul id="hdmi-coverage"></ul>
+        <h2>缺项、门限与条件</h2>
+        <ul id="hdmi-findings"></ul>
       </div>
     </section>
     <section id="hdmi-port-report" class="impedance-card" hidden>
       <h2 id="hdmi-port-verdict"></h2>
-      <ul id="hdmi-port-results"></ul>
+      <table class="impedance-table">
+        <thead><tr><th scope="col">通道</th><th scope="col">初筛结论</th><th scope="col">已计算</th><th scope="col">缺项、门限与条件</th></tr></thead>
+        <tbody id="hdmi-port-results"></tbody>
+      </table>
       <p id="hdmi-port-mode" class="field-note"></p>
     </section>
     <section id="hdmi-comparison" class="impedance-card" hidden>
       <h2>HDMI 整口档位判断</h2>
       <table class="impedance-table">
-        <thead><tr><th scope="col">档位</th><th scope="col">板内初筛</th><th scope="col">依据和条件</th></tr></thead>
+        <thead><tr><th scope="col">档位</th><th scope="col">板内初筛</th><th scope="col">已计算</th><th scope="col">缺项、门限与条件</th></tr></thead>
         <tbody id="hdmi-comparison-rows"></tbody>
       </table>
     </section>

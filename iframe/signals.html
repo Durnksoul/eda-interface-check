@@ -18,7 +18,7 @@
       <p id="identify-destination" class="field-note"></p>
       <p id="identify-status" class="field-note" role="status" aria-live="polite" hidden></p>
       <div class="hdmi-select">
-        <label id="identify-key-field">API Key（留空使用本机模型）<input id="identify-key" type="password" autocomplete="off" spellcheck="false"></label>
+        <label id="identify-key-field">API Key（仅用于本次识别）<input id="identify-key" type="password" autocomplete="off" spellcheck="false"></label>
         <button id="identify-run" class="primary" type="submit">用所选 AI 识别</button>
         <button id="identify-selection" type="submit" hidden>只识别选中的网络</button>
       </div>
@@ -54,12 +54,40 @@
         </fieldset>
       </form>
     </details>
+    <details id="external-panel" class="impedance-card" hidden>
+      <summary>通道模型（IBIS / S 参数）</summary>
+      <form id="external-form" class="hdmi-timing">
+        <fieldset id="external-fields">
+          <datalist id="external-refs"></datalist>
+          <div class="field-grid">
+            <label>S 参数文件<input type="file" id="external-touchstone" accept=".s2p,.s4p"></label>
+            <label>外接模型所接 PCB 位号<input type="text" id="external-fixture-ref" list="external-refs" placeholder="例如 J1"></label>
+            <label>传播时延 ns（可选）<input type="number" id="external-delay" min="0" step="any" placeholder="由文件低频相位估算"></label>
+          </div>
+          <div class="field-grid hdmi-timing" id="external-s2p-fields" hidden>
+            <label>双端口类型<select id="external-s2p-mode"><option value="">请选择</option><option value="single">单端</option><option value="diff">差分等效（R 为跨 P/N 阻抗）</option></select></label>
+            <label>PCB 侧端口<select id="external-pcb-port"><option value="">请选择</option><option value="1">端口 1</option><option value="2">端口 2</option></select></label>
+          </div>
+          <div class="field-grid hdmi-timing" id="external-s4p-fields" hidden>
+            <label>四端口顺序（PCB 侧 P N、外侧 P N）<input type="text" id="external-port-order" placeholder="例如 1 2 3 4"></label>
+          </div>
+          <div class="field-grid hdmi-timing">
+            <label>IBIS 文件（接收端）<input type="file" id="external-ibis" accept=".ibs"></label>
+            <label>接收端位号<input type="text" id="external-receiver-ref" list="external-refs" placeholder="例如 U1"></label>
+            <label>IBIS 模型名（需要选型时填写）<input type="text" id="external-model-name" placeholder="文件中的 [Model] 名称"></label>
+          </div>
+          <p class="field-note">模型随当前信号使用。S 参数接在现有铜段之外，连接器或线缆的模型参考面应与 PCB 焊盘相接。IBIS 按完整料号和焊盘匹配。</p>
+          <p id="external-status" role="status" aria-live="polite"></p>
+          <button id="external-clear" type="button">清除模型</button>
+        </fieldset>
+      </form>
+    </details>
     <!-- HDMI_CONTROLS -->
     <section id="mode-comparison" class="impedance-card" hidden>
       <h2>各档位判断</h2>
       <p id="mode-comparison-signal"></p>
       <table class="impedance-table">
-        <thead><tr><th scope="col">档位</th><th scope="col">板内初筛</th><th scope="col">依据和条件</th></tr></thead>
+        <thead><tr><th scope="col">档位</th><th scope="col">档位判断</th><th scope="col">依据和条件</th></tr></thead>
         <tbody id="mode-comparison-rows"></tbody>
       </table>
     </section>
@@ -67,6 +95,7 @@
       <div class="impedance-card">
         <h2 id="verdict" tabindex="-1"></h2>
         <p id="route"></p>
+        <p id="signal-primary-reason" class="field-note" hidden></p>
         <table id="metrics-table" class="impedance-table" hidden>
           <thead><tr><th scope="col">指标</th><th scope="col">估算结果</th></tr></thead>
           <tbody id="metrics"></tbody>
@@ -83,6 +112,13 @@
         <canvas id="chart" class="hdmi-chart" role="img"></canvas>
         <p id="chart-note" class="field-note"></p>
       </div>
+    </section>
+    <section id="part-model-panel" class="impedance-card" hidden>
+      <h2>器件模型</h2>
+      <p id="part-model-note" class="field-note">同意后才联网查资料。AI 仅收到厂商、料号、焊盘编号和原厂资料片段。确认保存后会重算当前通道。</p>
+      <ul id="part-model-rows"></ul>
+      <div id="part-model-form"></div>
+      <p id="part-model-status" class="field-note" role="status" aria-live="polite"></p>
     </section>
   </main>
 </body>

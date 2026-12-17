@@ -20,11 +20,22 @@ export function viaParts(via, height, er, scenario) {
   const dia = Math.max(via.d + 0.1, via.antipad ?? via.d + (scenario.stress ? 0.30 : 0.55))
   const capacitance = 1.41 * er * hIn * via.d / (dia - via.d) * (spacing ? 0.25 : 0.50) * 1e-12
   const inductance = ((spacing ? 2 * (self - mutual) : self) + scenario.returnL * (via.returnDistance ?? 4)) * 1e-9
-  return [{ type: 'C', value: capacitance }, { type: 'L', value: inductance }, { type: 'C', value: capacitance }]
+  const ports = (via.returnPorts ?? []).map(port => scenario.usbReturn?.get(port.key)).filter(Boolean)
+  const returnPart = ports.length ? [{ type: 'returnZ', impedance: frequency => {
+    const values = ports.map(response => response(frequency))
+    return values.reduce(([r, x], item) => [r + item[0] / (spacing ? 2 : 1), x + item[1] / (spacing ? 2 : 1)], [0, 0])
+  }, coupling: scenario.returnCoupling * (spacing ? 1 : 0.5) }] : []
+  return [{ type: 'C', value: capacitance }, { type: 'L', value: inductance }, ...returnPart, { type: 'C', value: capacitance }]
 }
 
-export function returnGeometry(line, stress, adjacentPower = false) {
-  const direct = line.ground || adjacentPower && isPowerReference(line.ref)
+export function referenceLine(line, scenario) {
+  if (!scenario.usbReturn || line.ground || scenario.modeledRails.has(line.ref)) return line
+  if (scenario.modeledRails.has(line.nearbyPower?.net)) return { ...line, lateral: line.nearbyPower.distance }
+  return line.backing ? { ...line, lateral: line.backingLateral ?? 0, section: line.backing } : line
+}
+
+export function returnGeometry(line, stress, adjacentPower = false, modeledRails) {
+  const direct = line.ground || (modeledRails ? modeledRails.has(line.ref) : adjacentPower && isPowerReference(line.ref))
   const lateral = direct ? 0 : line.lateral ?? RETURN_SEARCH_MM
   const section = { ...line.section, height: Math.hypot(line.section.height, lateral * (stress ? 1.55 : 1)) }
   const cross = microstripParameters(line.width, section)
@@ -67,14 +78,16 @@ export function localizedLoads(span, differential, stress, viaProfile) {
 
     const lines = branch?.lines.flatMap(line => {
       if (line.via) return viaParts(line.via, viaProfile.height, line.section.er, viaProfile.scenario)
-      const geometry = returnGeometry(line, stress, viaProfile?.scenario?.adjacentPower)
-      const { er, thickness } = line.section
+      const adjusted = viaProfile?.scenario ? referenceLine(line, viaProfile.scenario) : line
+      const geometry = returnGeometry(adjusted, stress, viaProfile?.scenario?.adjacentPower, viaProfile?.scenario?.modeledRails)
+      const { er, thickness } = adjusted.section
       return { type: 'line', length: line.length, z0: geometry.ohms * geometry.multiplier,
         td: Math.sqrt(geometry.effectiveEr) * 1e-3 / SPEED_OF_LIGHT, er, effectiveEr: geometry.effectiveEr,
         width: line.width * 1e-3, thickness: thickness * 1e-3 }
     }) ?? []
     const viaCount = branch?.lines.filter(line => line.via).length ?? 0
     loads.push({ at: position, ref, model, lengthMm: branch?.length ?? 0, capacitancePf: c * factor * 1e12,
+      ...(esd?.source ? { source: esd.source, sourcePage: esd.sourcePage, assumptions: esd.assumptions, origin: esd.origin } : {}),
       ...(mark.open ? { pin: mark.pin, leg, viaCount } : {}),
       part: { type: 'stub', factor, r, c, l, pad: (branch && ref || mark.open) ? (stress ? 0.23 : 0.10) * 1e-12 : 0, lines } })
   }
