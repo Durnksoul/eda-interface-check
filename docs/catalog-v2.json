@@ -1,0 +1,465 @@
+{
+  "schemaVersion": 1,
+  "revision": "2026-12-18.1",
+  "models": [
+    {
+      "id": "ti:TPD1E01B04DPYR:DPY",
+      "maker": "ti",
+      "mpn": "TPD1E01B04DPYR",
+      "package": "DPY",
+      "aliases": [],
+      "footprints": [
+        "X1SON-2"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": true
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        0.2,
+        0.23
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "datasheet-max",
+      "conditions": "1 MHz，0 V，25 °C",
+      "source": {
+        "url": "https://www.ti.com/lit/ds/symlink/tpd1e01b04.pdf",
+        "pages": {
+          "order": 16,
+          "pins": 3,
+          "capacitance": 5
+        }
+      }
+    },
+    {
+      "id": "nexperia:PESD5V0X1BCAL:SOD882",
+      "maker": "nexperia",
+      "mpn": "PESD5V0X1BCAL",
+      "package": "SOD882",
+      "aliases": [],
+      "footprints": [
+        "DFN1006-2"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": true
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        0.85,
+        0.95
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "datasheet-max",
+      "conditions": "1 MHz，0 V，25 °C",
+      "source": {
+        "url": "https://assets.nexperia.com/documents/data-sheet/PESD5V0X1BCAL.pdf",
+        "pages": {
+          "order": 2,
+          "pins": 2,
+          "capacitance": 4
+        }
+      }
+    },
+    {
+      "id": "ti:TPD1E01B04DPLR:DPL",
+      "maker": "ti",
+      "mpn": "TPD1E01B04DPLR",
+      "package": "DPL",
+      "aliases": [],
+      "footprints": [
+        "X2SON-2"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": true
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        0.18,
+        0.2
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "datasheet-max",
+      "conditions": "1 MHz，0 V，25 °C",
+      "source": {
+        "url": "https://www.ti.com/lit/ds/symlink/tpd1e01b04.pdf",
+        "pages": {
+          "order": 16,
+          "pins": 3,
+          "capacitance": 5
+        }
+      }
+    },
+    {
+      "id": "ti:TPD1E05U06DPYR:DPY",
+      "maker": "ti",
+      "mpn": "TPD1E05U06DPYR",
+      "package": "DPY",
+      "aliases": [],
+      "footprints": [
+        "X1SON-2"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": false
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        0.42,
+        0.55
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "estimated",
+      "conditions": "1 MHz，2.5 V，手册典型 0.42 pF",
+      "source": {
+        "url": "https://www.ti.com/lit/ds/symlink/tpd1e05u06.pdf",
+        "pages": {
+          "order": 21,
+          "pins": 3,
+          "capacitance": 7
+        }
+      }
+    },
+    {
+      "id": "ti:TPD1E05U06DYAR:DYA",
+      "maker": "ti",
+      "mpn": "TPD1E05U06DYAR",
+      "package": "DYA",
+      "aliases": [],
+      "footprints": [
+        "SOD-523",
+        "SOT-5X3"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": false
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        0.42,
+        0.55
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "estimated",
+      "conditions": "1 MHz，2.5 V，手册典型 0.42 pF",
+      "source": {
+        "url": "https://www.ti.com/lit/ds/symlink/tpd1e05u06.pdf",
+        "pages": {
+          "order": 21,
+          "pins": 3,
+          "capacitance": 7
+        }
+      }
+    },
+    {
+      "id": "ti:TPD1E04U04DPYR:DPY",
+      "maker": "ti",
+      "mpn": "TPD1E04U04DPYR",
+      "package": "DPY",
+      "aliases": [],
+      "footprints": [
+        "X1SON-2"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": false
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        0.5,
+        0.65
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "datasheet-max",
+      "conditions": "原厂电容条件 1 MHz，0 V，25 °C",
+      "source": {
+        "url": "https://www.ti.com/lit/ds/symlink/tpd1e04u04.pdf",
+        "pages": {
+          "order": 16,
+          "pins": 3,
+          "capacitance": 5
+        }
+      }
+    },
+    {
+      "id": "ti:TPD1E04U04DPLR:DPL",
+      "maker": "ti",
+      "mpn": "TPD1E04U04DPLR",
+      "package": "DPL",
+      "aliases": [],
+      "footprints": [
+        "X2SON-2"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": false
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        0.5,
+        0.65
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "datasheet-max",
+      "conditions": "原厂电容条件 1 MHz，0 V，25 °C",
+      "source": {
+        "url": "https://www.ti.com/lit/ds/symlink/tpd1e04u04.pdf",
+        "pages": {
+          "order": 16,
+          "pins": 3,
+          "capacitance": 5
+        }
+      }
+    },
+    {
+      "id": "ti:TPD1E10B06DPYR:DPY",
+      "maker": "ti",
+      "mpn": "TPD1E10B06DPYR",
+      "package": "DPY",
+      "aliases": [],
+      "footprints": [
+        "X1SON-2"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": true
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        12,
+        15.6
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "estimated",
+      "conditions": "原厂典型值 12 pF（1 MHz，2.5 V）。15.6 pF 为估算，原厂给出的适用速率最高为 400 Mb/s",
+      "source": {
+        "url": "https://www.ti.com/lit/ds/symlink/tpd1e10b06.pdf",
+        "pages": {
+          "order": 15,
+          "pins": 3,
+          "capacitance": 5
+        }
+      }
+    },
+    {
+      "id": "ti:TPD1E10B06DYAR:DYA",
+      "maker": "ti",
+      "mpn": "TPD1E10B06DYAR",
+      "package": "DYA",
+      "aliases": [],
+      "footprints": [
+        "SOD-523",
+        "SOT-5X3"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": true
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        12,
+        15.6
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "estimated",
+      "conditions": "原厂典型值 12 pF（1 MHz，2.5 V）。15.6 pF 为估算，原厂给出的适用速率最高为 400 Mb/s",
+      "source": {
+        "url": "https://www.ti.com/lit/ds/symlink/tpd1e10b06.pdf",
+        "pages": {
+          "order": 15,
+          "pins": 3,
+          "capacitance": 5
+        }
+      }
+    },
+    {
+      "id": "nexperia:PESD3V3U1UL,315:SOD882",
+      "maker": "nexperia",
+      "mpn": "PESD3V3U1UL,315",
+      "package": "SOD882",
+      "aliases": [
+        "PESD3V3U1UL"
+      ],
+      "footprints": [
+        "DFN1006-2"
+      ],
+      "kind": "esd-shunt-rlc",
+      "pins": {
+        "signal": "1",
+        "ground": "2",
+        "reversible": false
+      },
+      "units": {
+        "capacitance": "pF",
+        "inductance": "nH"
+      },
+      "capacitance": [
+        2.6,
+        3.1
+      ],
+      "inductance": [
+        0.25,
+        0.75
+      ],
+      "stress": "datasheet-max",
+      "conditions": "原厂电容条件 1 MHz，0 V，25 °C，阴极接信号，阳极接地",
+      "source": {
+        "url": "https://assets.nexperia.com/documents/data-sheet/PESD3V3U1UL.pdf",
+        "pages": {
+          "order": 2,
+          "pins": 2,
+          "capacitance": 4
+        }
+      }
+    },
+    {
+      "id": "series:vishay:RCS0402100RFKED:0402",
+      "kind": "series-nominal",
+      "maker": "vishay",
+      "mpn": "RCS0402100RFKED",
+      "package": "0402",
+      "aliases": [],
+      "footprints": [],
+      "unit": "Ω",
+      "nominal": 100,
+      "source": {
+        "url": "https://www.vishay.com/docs/20065/rcse3.pdf",
+        "page": 2
+      }
+    },
+    {
+      "id": "series:kemet:C0402C104K4RACTU:0402",
+      "kind": "series-nominal",
+      "maker": "kemet",
+      "mpn": "C0402C104K4RACTU",
+      "package": "0402",
+      "aliases": [],
+      "footprints": [],
+      "unit": "pF",
+      "nominal": 100000,
+      "source": {
+        "url": "https://search.kemet.com/download/specsheet/C0402C104K4RACTU",
+        "page": 1
+      }
+    },
+    {
+      "id": "series:kemet:C0402C100J5GACTU:0402",
+      "kind": "series-nominal",
+      "maker": "kemet",
+      "mpn": "C0402C100J5GACTU",
+      "package": "0402",
+      "aliases": [],
+      "footprints": [],
+      "unit": "pF",
+      "nominal": 10,
+      "source": {
+        "url": "https://search.kemet.com/download/specsheet/C0402C100J5GACTU",
+        "page": 1
+      }
+    },
+    {
+      "id": "series:coilcraft:0402HP-10NXJRW:0402",
+      "kind": "series-nominal",
+      "maker": "coilcraft",
+      "mpn": "0402HP-10NXJRW",
+      "package": "0402",
+      "aliases": [],
+      "footprints": [],
+      "unit": "nH",
+      "nominal": 10,
+      "source": {
+        "url": "https://www.coilcraft.com/getmedia/54459dcc-b821-4a9d-b91e-0416ea86a9b2/0402hp.pdf",
+        "page": 2
+      }
+    },
+    {
+      "id": "series:coilcraft:0402HP-4N7XJRW:0402",
+      "kind": "series-nominal",
+      "maker": "coilcraft",
+      "mpn": "0402HP-4N7XJRW",
+      "package": "0402",
+      "aliases": [],
+      "footprints": [],
+      "unit": "nH",
+      "nominal": 4.7,
+      "source": {
+        "url": "https://www.coilcraft.com/getmedia/54459dcc-b821-4a9d-b91e-0416ea86a9b2/0402hp.pdf",
+        "page": 2
+      }
+    }
+  ]
+}
