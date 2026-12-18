@@ -122,7 +122,7 @@ export function boardReportSummary(report) {
     priority: report.nets.filter(net => net.risk >= 65).length, needsReview: report.nets.filter(net => net.risk >= 28 && net.risk < 65).length,
     geometryOnly: report.nets.filter(net => net.calculations.length === 0).length,
     channelRuns: report.channels.length, modes: outcomes.length, unknown: outcomes.filter(mode => mode.decision === 'unknown').length,
-  }, time: report.time, issues: report.issues, strategy: report.strategy }
+  }, time: report.time, issues: report.issues, strategy: report.strategy, depth: report.depth }
 }
 
 export async function analyzeBoard(api, { boardId, maxChannels = 8, allModes = false, config, apiKey, onUpdate } = {}) {
@@ -144,26 +144,46 @@ export async function analyzeBoard(api, { boardId, maxChannels = 8, allModes = f
   if (report.unnamed) report.issues.push('有未分配网名的铜线或过孔，无法归入信号报告。')
   report.time.firstPassMs = Math.round(now() - start)
   const jobs = jobsFor(report, local.candidates)
-  onUpdate?.(report, '首轮扫描完成')
+  const state = !maxChannels ? 'screen-only' : !geometryResult.value ? 'no-geometry' : !jobs.length ? 'no-candidates' :
+    !config ? 'local' : jobs.length <= maxChannels ? 'all-fit' : canUseModel(config, apiKey) ? 'ranking' : 'unavailable'
+  const scheduled = geometryResult.value ? Math.min(jobs.length, maxChannels) : 0
+  const depth = report.depth = { state, candidates: jobs.length, limit: maxChannels, scheduled }
+  onUpdate?.(report, state === 'ranking' ? '首轮扫描完成，联网 AI 正在分配深入计算。' : '首轮扫描完成。')
   const selectionStart = now()
   let selectedIds = []
-  if (maxChannels && jobs.length > maxChannels && canUseModel(config, apiKey)) {
-    onUpdate?.(report, 'AI 正在分配深入计算')
+  if (state === 'ranking') {
     try {
       const shown = jobs.slice(0, Math.min(64, maxChannels * 4))
       const input = { limit: maxChannels, rows: shown.map(job => [job.id, protocolIndexes.indexOf(job.candidate.protocol) + 1,
         Math.round(job.risk), Math.round(job.lengthMm), Math.ceil(job.edgePs), Math.ceil(job.uncoveredMm), job.vias, job.branches, job.terminals]),
         families: protocolIndexes }
       const result = await chooseBoardDepth(api, config, input, apiKey)
+      depth.state = 'ranked'
+      depth.model = result.model
       report.strategy = result.model + ' 与本地风险规则'
       selectedIds = result.ids
     } catch (error) {
-      report.issues.push('AI 分配未完成，已使用本地规则。' + asError(error))
+      depth.state = 'fallback'
+      depth.detail = asError(error)
     }
   }
   report.time.depthSelectionMs = Math.round(now() - selectionStart)
-  const picked = assignBoardDepth(jobs, maxChannels, selectedIds)
-  if (picked.length && geometryResult.value) {
+  const picked = geometryResult.value ? assignBoardDepth(jobs, maxChannels, selectedIds) : []
+  const baseline = selectedIds.length ? assignBoardDepth(jobs, maxChannels) : picked
+  const localOrder = new Map(baseline.map((job, i) => [job.id, i + 1]))
+  const recommended = new Set(selectedIds)
+  depth.scheduled = picked.length
+  if (depth.state === 'ranked') {
+    depth.recommended = recommended.size
+    depth.accepted = picked.filter(job => recommended.has(job.id)).length
+    depth.added = picked.filter(job => !localOrder.has(job.id)).length
+    depth.orderChanged = picked.some((job, i) => localOrder.get(job.id) !== i + 1)
+  }
+  for (const [i, job] of picked.entries()) for (const item of job.rows) {
+    item.depth = { order: i + 1, source: recommended.has(job.id) ?
+      localOrder.has(job.id) ? 'ai-agrees' : 'ai-added' : 'local' }
+  }
+  if (picked.length) {
     const deepStart = now()
     const shared = { boardPartModels: await readPartModels(api, inventory.components, inventory.board), sideCache: new Map() }
     for (const job of picked) {
@@ -183,6 +203,67 @@ export async function analyzeBoard(api, { boardId, maxChannels = 8, allModes = f
 
 export const issueLabels = { return: '参考回流', via: '换层回流', coupling: '相邻串扰', impedance: '阻抗偏差' }
 
+export function describeBoardDepth(depth) {
+  if (!depth) return { title: '正在读取走线', detail: '首轮扫描结束后分配深入计算。' }
+  const input = depth.candidates + ' 条候选通道，最多算 ' + depth.limit + ' 条。'
+  switch (depth.state) {
+    case 'ranking': return { title: '联网 AI 正在分配深入计算', detail: input }
+    case 'ranked': {
+      const effect = depth.added ? '新增入选 ' + depth.added + ' 条。' :
+        depth.orderChanged ? '调整了计算顺序。' : '计算名单和顺序与本地规则一致。'
+      return { title: '联网 AI 已参与分配', detail: depth.model + ' 建议 ' + depth.recommended + ' 条，采纳 ' + depth.accepted +
+        ' 条。' + effect + ' 本机计算 ' + depth.scheduled + ' 条通道。' }
+    }
+    case 'fallback': return { title: 'AI 请求未完成，已改用本地规则', detail: depth.detail }
+    case 'all-fit': return { title: '全部候选可直接计算', detail: input + ' 通过本地规则直接计算，未请求 AI。' }
+    case 'unavailable': return { title: '本地规则分配', detail: '联网配置或本次凭据不可用。' }
+    case 'screen-only': return { title: '本次只做整板首筛', detail: '深入通道数量设为 0。' }
+    case 'no-geometry': return { title: '本次只做整板首筛', detail: '叠层或覆铜资料读取失败，无法启动深入计算。' }
+    case 'no-candidates': return { title: '本次只做整板首筛', detail: '当前没有符合深入计算条件的通道。' }
+    default: return { title: '本地规则分配', detail: '本机计算 ' + depth.scheduled + ' 条通道。' }
+  }
+}
+
+export function describeBoardFinding(issue) {
+  const num = (value, digits = 2) => value.toFixed(digits)
+  switch (issue.kind) {
+    case 'impedance': {
+      const offset = (issue.ohms / issue.targetOhms - 1) * 100
+      return { kind: issue.kind,
+        label: (issue.differential ? '差分阻抗' : '单线阻抗') + (offset < 0 ? '偏低' : '偏高'),
+        detail: num(issue.ohms, 1) + ' Ω / 目标 ' + num(issue.targetOhms, 0) + ' Ω，' +
+          (offset < 0 ? '低 ' : '高 ') + num(Math.abs(offset), 0) + '%', where: issue.where }
+    }
+    case 'return': {
+      if (issue.referenceState === 'missing-data') return { kind: 'data', label: '参考层资料不全',
+        detail: '约 ' + num(issue.lengthMm) + ' mm 无法核对覆铜', where: issue.where }
+      const opening = issue.referenceState === 'opening' || !issue.reference
+      return { kind: issue.kind, label: opening ? '参考面开口' : '参考回流待确认',
+        detail: '约 ' + num(issue.lengthMm) + ' mm' + (opening ? ' 缺可核对地铜' : '') +
+          (issue.reference ? ' · 读到 ' + issue.reference : ''), where: issue.where }
+    }
+    case 'via': return { kind: issue.kind, label: '换层地过孔待核对',
+      detail: issue.nearestGroundMm == null ? '未读到可比对的贯通地过孔' : '最近贯通地过孔约 ' + num(issue.nearestGroundMm) + ' mm',
+      where: issue.where }
+    case 'coupling': return { kind: issue.kind, label: '相邻走线耦合',
+      detail: '与 ' + issue.neighbor + ' 平行约 ' + num(issue.overlapMm) + ' mm，间距 ' + num(issue.spacingMm) + ' mm',
+      where: issue.where }
+    default: return { kind: issue.kind, label: issueLabels[issue.kind] ?? '待核对', detail: '', where: issue.where }
+  }
+}
+
+export function topBoardFinding(item) {
+  const first = item.issues[0]
+  if (item.concurrentNext && item.concurrentNext.score > (first?.score ?? 0)) {
+    const { percent, count, where } = item.concurrentNext
+    return { kind: 'coupling', label: '多条邻线可能同时耦合',
+      detail: count + ' 条邻线 · 同时切换情景估算 ' + percent.toFixed(1) + '%', where }
+  }
+  if (first) return describeBoardFinding(first)
+  if (item.missing.length) return { kind: 'data', label: '待补数据', detail: item.missing[0] }
+  return { kind: 'clear', label: '首筛未见明显几何风险', detail: '' }
+}
+
 export function describeLocation({ layer, layers, pointMm }) {
   return '层 ' + (layers ?? [layer]).join('/') + '，X ' + pointMm[0].toFixed(2) + '，Y ' + pointMm[1].toFixed(2) + ' mm'
 }
@@ -200,12 +281,14 @@ function plain(value) { return String(value ?? '').replace(/[\r\n]/g, ' ').repla
 
 export function boardReportMarkdown(report) {
   const { counts } = boardReportSummary(report)
+  const allocation = describeBoardDepth(report.depth)
   const lines = ['# PCB 整板仿真报告', '', '板名 ' + plain(report.board.name), '扩展版本 ' + report.version,
     report.scope, '', '信号 ' + counts.signals + ' · 深入通道 ' + counts.channelRuns + ' · 档位 ' + counts.modes,
     '首轮 ' + (report.time.firstPassMs / 1000).toFixed(2) + ' s · 总计 ' + (report.time.totalMs / 1000).toFixed(2) + ' s · ' + plain(report.strategy),
-    ...report.issues.map(plain), '']
+    ...report.issues.map(plain), '', plain(allocation.title + '。' + allocation.detail), '']
   for (const net of report.nets) {
-    lines.push('## ' + plain(net.net), '', net.screening + ' · ' + net.lengthMm.toFixed(2) + ' mm · ' + plain(net.assumption))
+    const finding = topBoardFinding(net)
+    lines.push('## ' + plain(net.net), '', plain([finding.label, finding.detail, net.lengthMm.toFixed(2) + ' mm', net.assumption].filter(Boolean).join(' · ')))
     for (const detail of net.missing) lines.push('- ' + plain(detail))
     if (net.concurrentNext) lines.push('- 同时切换情景的近端耦合估计 ' + net.concurrentNext.percent.toFixed(1) + '%，' + describeLocation(net.concurrentNext.where))
     for (const issue of net.issues) {

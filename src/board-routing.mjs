@@ -80,7 +80,8 @@ function measureLine(segment, section, planeLayers) {
   const refs = sectionReferences(section)
   const step = Math.min(0.5, Math.max(0.1, (section.height || 0.5) / 2))
   const count = Math.ceil(segment.length / step)
-  let missing = 0, at = null, reference = ''
+  const referenceAvailable = refs.length > 0 && refs.every(id => planeLayers.get(id)?.length)
+  let missing = 0, at = null, reference = '', opening = false
   let run = 0, worstRun = 0, worstAt = null
   for (let i = 0; i < count; i++) {
     const t = (i + 0.5) / count
@@ -97,10 +98,11 @@ function measureLine(segment, section, planeLayers) {
       worstRun = run
       worstAt = t - (run - 1) / (2 * count)
       reference = nets.filter(Boolean).join(' / ')
+      opening = referenceAvailable && nets.some(net => !net)
     }
   }
   return { parameters, uncoveredMm: missing * segment.length / count, runMm: worstRun * segment.length / count,
-    at: worstAt ?? at, reference, stepMm: segment.length / count }
+    at: worstAt ?? at, reference, opening, referenceAvailable, stepMm: segment.length / count }
 }
 
 function widthSuggestion(width, section, target, factor = 1) {
@@ -148,10 +150,12 @@ function inspectNet(net, group, { candidate, getMode, sections, planeLayers, gro
       }
     } else item.partialDelay = true
     if (measured.uncoveredMm > 0) {
+      if (!measured.referenceAvailable) item.missing.push('图层 ' + segment.layer + ' 缺可核对的参考层覆铜资料。')
       const speed = Math.sqrt(params?.effectiveEr ?? 4) / C_MM_PER_PS
       const part = 2 * measured.runMm * speed / setup.edgePs
       addIssue(item, { kind: 'return', score: Math.min(100, 25 + 130 * part),
         where: loc(segment, measured.at), reference: measured.reference, lengthMm: measured.runMm, samplePitchMm: measured.stepMm,
+        referenceState: !measured.referenceAvailable ? 'missing-data' : measured.opening ? 'opening' : 'unverified',
         suggestion: { action: measured.reference ? '核对参考铜是否有就近的低阻抗回到信号地路径，或改走连续地参考区' :
           '核对同层叠层与覆铜，优先把该段走在连续地参考铜上',
         basis: '本段按采样点核对参考铜，回流开口的实际边界与完整回路仍需核查。' } })
@@ -159,7 +163,6 @@ function inspectNet(net, group, { candidate, getMode, sections, planeLayers, gro
   }
   if (group.unavailable) item.missing.push(group.unavailable + ' 个图元没有有效几何。')
   if (!group.segments.length) item.missing.push('未读到可求解的走线几何。')
-  if (item.uncoveredMm > 0) item.missing.push('部分走线的交流回流需要核对。')
   for (const via of group.vias) {
     const connectedLayers = [...new Set(group.segments.filter(line => {
       const d = sub(line.b, line.a)
@@ -179,7 +182,7 @@ function inspectNet(net, group, { candidate, getMode, sections, planeLayers, gro
         unit: 'mm', before: Number.isFinite(nearest) ? nearest : null, after: 1 } })
   }
   item.missing = [...new Set(item.missing)]
-  if (item.missing.length) item.risk = Math.max(item.risk, 28)
+  if (item.missing.length || item.uncoveredMm > 0) item.risk = Math.max(item.risk, 28)
   return item
 }
 
@@ -328,10 +331,11 @@ async function pairRisks(segments, byNet, neighbors, targets, sections, planeLay
     for (const { where, byAggressor } of bins.values()) {
       if (byAggressor.size < 2) continue
       const percent = [...byAggressor.values()].reduce((a, b) => a + b, 0)
+      const score = Math.min(100, 45 + 3 * percent)
       if (!item.concurrentNext || percent > item.concurrentNext.percent) {
-        item.concurrentNext = { percent, count: byAggressor.size, where, aggressors: [...byAggressor.keys()] }
+        item.concurrentNext = { percent, score, count: byAggressor.size, where, aggressors: [...byAggressor.keys()] }
       }
-      item.risk = Math.max(item.risk, Math.min(100, 45 + 3 * percent))
+      item.risk = Math.max(item.risk, score)
     }
   }
 }

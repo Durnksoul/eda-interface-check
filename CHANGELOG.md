@@ -1,5 +1,11 @@
 # 版本记录 · Changelog
 
+## v0.9.1（本地测试版 · Local test build）
+
+- 整板仿真报告顶部提供「用联网 AI 分配并仿真」和「用本地规则仿真」。显示所选服务及模型、当次凭据提示、AI 请求状态、推荐采纳数，以及计算名单或顺序变化。
+- 信号列表直接显示阻抗、参考回流、换层地过孔及相邻耦合的首筛依据。支持按问题筛选，点开网络就能看到档位结论和风险位置。
+- Made whole-board AI depth selection a visible action with provider, model and outcome. Net rows show their main geometric finding and any completed channel verdict.
+
 ## v0.9
 
 | 路线图 | 本版交付 |

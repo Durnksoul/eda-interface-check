@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { analyzeBoard, assignBoardDepth, boardReportMarkdown, boardReportSummary } from '../src/board-report.mjs'
+import { analyzeBoard, assignBoardDepth, boardReportMarkdown, boardReportSummary, describeBoardDepth, describeBoardFinding, topBoardFinding } from '../src/board-report.mjs'
 import { chooseBoardDepth } from '../src/ai-models.mjs'
 import { channelSection, lineParameters } from '../src/stackup-channel.mjs'
 import { readCopperGraph } from '../src/signal-route.mjs'
@@ -70,10 +70,15 @@ test('whole board lists low speed, keeps supply separate, localizes coupling and
   assert.ok(coupling.where.primitiveIds.includes('t-data'))
   assert.ok(coupling.nextPercent > 0)
   assert.ok(coupling.suggestion.after < coupling.suggestion.before)
+  assert.equal(describeBoardFinding(coupling).label, '相邻走线耦合')
   assert.equal(data.concurrentNext.count, 2)
   const led = result.nets.find(item => item.net === 'LED_EN')
   assert.ok(led.uncoveredMm > 10)
   assert.ok(led.issues.some(item => item.kind === 'return' && item.where.layer === 16))
+  assert.equal(topBoardFinding(led).label, '参考面开口')
+  assert.match(topBoardFinding(led).detail, /mm 缺可核对地铜/)
+  assert.deepEqual(describeBoardFinding({ kind: 'impedance', ohms: 75, targetOhms: 100, differential: true }).detail,
+    '75.0 Ω / 目标 100 Ω，低 25%')
   const solved = result.channels.find(item => item.nets.includes('DATA')).modes[0]
   assert.ok(Number.isFinite(solved.lossDb))
   assert.equal(solved.decision, 'unknown')
@@ -103,6 +108,36 @@ test('verified stripline and inner via geometry participate in the channel', asy
   assert.ok(result.eye.width > 0)
   assert.equal(result.groundCoverage, 1)
   assert.ok(result.impedanceOhms > 0)
+})
+
+test('whole-board report explains AI adoption, skipped requests and offline fallback', async () => {
+  const api = fixture()
+  let requests = 0, allowAi = true
+  const states = []
+  api.sys_ClientUrl = { request: async (_url, _method, body) => {
+    requests++
+    if (!allowAi) return { ok: false, status: 429 }
+    const { rows } = JSON.parse(JSON.parse(body).input)
+    return { ok: true, json: async () => ({ output_text: JSON.stringify({ ids: [rows[0][0]] }) }) }
+  } }
+  const opts = { config: { provider: 'responses', model: 'test-model' }, apiKey: 'fixture' }
+  const report = await analyzeBoard(api, { ...opts, maxChannels: 1, onUpdate: current => states.push(current.depth.state) })
+  assert.equal(states[0], 'ranking')
+  assert.equal(report.depth.state, 'ranked')
+  assert.equal(report.depth.accepted, 1)
+  assert.equal(report.depth.scheduled, 1)
+  assert.equal(report.nets.find(net => net.calculations.length).depth.source, 'ai-agrees')
+  assert.match(boardReportMarkdown(report), /联网 AI 已参与分配[\s\S]+采纳 1 条/)
+  const allFit = await analyzeBoard(api, { ...opts, maxChannels: 8 })
+  assert.equal(allFit.depth.state, 'all-fit')
+  assert.match(describeBoardDepth(allFit.depth).detail, /未请求 AI/)
+  assert.equal(requests, 1)
+  allowAi = false
+  const fallback = await analyzeBoard(api, { ...opts, maxChannels: 1 })
+  assert.equal(fallback.depth.state, 'fallback')
+  assert.equal(fallback.channels.length, 1)
+  assert.match(describeBoardDepth(fallback.depth).detail, /429/)
+  assert.equal(fallback.nets.find(net => net.calculations.length).depth.source, 'local')
 })
 
 test('AI depth choices cannot hide critical jobs or add unknown IDs', async () => {
