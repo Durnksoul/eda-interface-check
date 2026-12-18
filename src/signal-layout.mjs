@@ -1,6 +1,6 @@
 import { currentBoard } from './pcb-board.mjs'
-import { MIL, indexReferencePlanes, nearVia, planeAt, readBoardGeometry, readSide, sampleSpan } from './hdmi-layout.mjs'
-import { readSection } from './microstrip.mjs'
+import { MIL, checkViaReturn, indexReferencePlanes, nearVia, planeAt, readBoardGeometry, readCachedSide, sampleSpan } from './hdmi-layout.mjs'
+import { channelSection, sectionReferences, stackScale } from './stackup-channel.mjs'
 import { collectSpanMarks, CopperNetworkError, readCopperGraph, readCopperPath } from './signal-route.mjs'
 import { isGroundNet, isSupply, routeConditions, seriesValue } from './signal-components.mjs'
 import { isPowerReference } from './channel-discontinuities.mjs'
@@ -12,7 +12,7 @@ import { meshTerminals, meshUsbReturn, readUsbMeshCopper } from './usb-return-me
 const positive = value => Number.isFinite(value) && value > 0
 const endpointKey = terminal => terminal.ref + ':' + terminal.pin
 
-function usbPowerReferences(spans, parts) {
+function layoutPowerReferences(spans, parts) {
   const lines = spans.flatMap(span => [...span.lines, ...span.marks.flatMap(mark => mark.branch?.lines ?? [])])
   const rails = [...new Set(lines.filter(line => isPowerReference(line.ref)).map(line => line.ref))]
   const twoPinParts = [...parts.values()].filter(part => part.pins.length === 2)
@@ -101,12 +101,13 @@ function divideRoute({ steps }) {
   return { blocks, joints }
 }
 
-export async function readSignalLayout(api, snapshot, candidate, geometryPromise, { usbHigh = false } = {}) {
+export async function readSignalLayout(api, snapshot, candidate, geometryPromise, { usbHigh = false, boardPartModels, sideCache } = {}) {
   await currentBoard(api, snapshot.board)
   if (!snapshot.candidates.includes(candidate)) throw new Error('当前 PCB 没有匹配的信号。')
-  const [geometry, partModels] = await Promise.all([geometryPromise ?? readBoardGeometry(api), readPartModels(api, snapshot.components, snapshot.board)])
+  const [geometry, partModels] = await Promise.all([geometryPromise ?? readBoardGeometry(api), boardPartModels ?? readPartModels(api, snapshot.components, snapshot.board)])
   const parts = new Map(snapshot.components.map(part => [part.ref, part]))
-  const sides = new Map()
+  const sides = sideCache ?? new Map()
+  const detailedReturn = candidate.protocol !== 'usb2' || usbHigh
   const returnPads = new Map(), returnPlanes = new Map(), returnCopper = new Map(), returnMeshes = new Map()
   const planeFor = id => {
     if (!returnPlanes.has(id)) returnPlanes.set(id, indexReferencePlanes(geometry.planes, [{ referenceId: id }]))
@@ -115,8 +116,7 @@ export async function readSignalLayout(api, snapshot, candidate, geometryPromise
   async function readLayout(sinks, multiplePorts = false) {
     const paths = new Map()
     const sideFor = net => {
-      if (!sides.has(net)) sides.set(net, readSide(api, net, true))
-      return sides.get(net)
+      return readCachedSide(api, net, geometry.stackup, sides)
     }
     const read = net => {
       if (!paths.has(net)) paths.set(net, sideFor(net).then(side => readCopperPath(side, geometry.refs, parts, sinks?.get(net), partModels)))
@@ -126,7 +126,7 @@ export async function readSignalLayout(api, snapshot, candidate, geometryPromise
     if (!multiplePorts) {
       try {
         conductors = await Promise.all(candidate.nets.map(net => traceConductor(net, read, parts, partModels)))
-        layout = modelSignalLayout(conductors, geometry, parts, candidate, usbHigh)
+        layout = modelSignalLayout(conductors, geometry, parts, candidate, detailedReturn)
       } catch (error) {
         if (candidate.protocol !== 'usb2' || !(error instanceof CopperNetworkError)) throw error
       }
@@ -138,7 +138,7 @@ export async function readSignalLayout(api, snapshot, candidate, geometryPromise
         return { ...copper, net, sink: sinks?.get(net) }
       }))
       layout = modelUsbNetwork(legs, modelBranch, height)
-      layout.powerReferences = usbPowerReferences(layout.referenceSpans, parts)
+      layout.powerReferences = layoutPowerReferences(layout.referenceSpans, parts)
     }
     const refs = new Set(layout.endpoints.flat().map(key => key.slice(0, key.lastIndexOf(':'))))
     layout.modelParts = [...refs].map(ref => parts.get(ref)).filter(Boolean)
@@ -161,7 +161,7 @@ export async function readSignalLayout(api, snapshot, candidate, geometryPromise
           const pads = await readUsbReturnPads(api, geometry.refs, [...railNames, ...groundNames], evidenceParts, returnPads)
           layout.usbReturnPaths = inspectUsbReturnPaths(layout.powerReferences, [...returnPoints], evidenceParts,
             pads, planeFor, geometry.stackup)
-          if (usbHigh) {
+          if (detailedReturn) {
             const viaModels = layout.network ?
               layout.network.legs.flatMap(leg => leg.links.flatMap(link => link.lines.filter(line => line.via).map(line => line.via))) :
               [...layout.joints.filter(joint => joint.via).map(joint => joint.via),
@@ -220,7 +220,7 @@ export async function readSignalLayout(api, snapshot, candidate, geometryPromise
   return result
 }
 
-function modelSignalLayout(conductors, geometry, parts, candidate, usbHigh) {
+function modelSignalLayout(conductors, geometry, parts, candidate, detailedReturn) {
   const [first, second] = conductors
   if (candidate.protocol === 'rgmii' && candidate.role !== 'reference') {
     const phy = terminal => /RTL82|KSZ|DP83|LAN8|88E|YT85|PHY/i.test(parts.get(terminal.ref)?.model ?? '')
@@ -244,7 +244,7 @@ function modelSignalLayout(conductors, geometry, parts, candidate, usbHigh) {
         joint.series?.type !== routes[0].joints[i].series?.type))) {
     throw new Error('信号走线的换层或串联器件拓扑无法对齐。')
   }
-  const { sectionFor, referenceFor, viaModel, modelBranch, backingFor, height } = layoutGeometry(geometry, usbHigh)
+  const { sectionFor, referenceFor, viaModel, modelBranch, backingFor, height } = layoutGeometry(geometry, detailedReturn)
   const sections = layers.map(sectionFor)
   const spans = sections.map((section, i) => {
     const reference = referenceFor(section)
@@ -269,7 +269,7 @@ function modelSignalLayout(conductors, geometry, parts, candidate, usbHigh) {
     ![first.from, first.to].some(item => /\bSATA\b/i.test(parts.get(item.ref)?.model ?? ''))
   return { spans, joints, height, endpoints, loading, sharedSataWithoutEndpoint,
     unmodeledPads: conductors.flatMap(item => item.unmodeledPads),
-    ...(candidate.protocol === 'usb2' ? { powerReferences: usbPowerReferences(spans, parts) } : {}),
+    powerReferences: layoutPowerReferences(spans, parts),
     ...routeConditions(candidate, [first.from.ref, first.to.ref], parts,
       [conductors.map(item => item.from.pin), conductors.map(item => item.to.pin)]) }
 }
@@ -278,22 +278,25 @@ function layoutGeometry({ stackup, planes, grounds }, usbHigh) {
   const byLayer = new Map()
   function sectionFor(layer) {
     if (!byLayer.has(layer)) {
-      const section = readSection(stackup, layer)
+      const section = channelSection(stackup, layer)
       if (!(positive(section.height) && positive(section.thickness) && section.er >= 1)) {
-        throw new Error('实际叠层缺少可用的介质厚度、铜厚或介电常数。')
+        throw new Error('实际叠层缺少介质或铜厚参数，无法计算走线截面。')
       }
+      if (section.supported === false) throw new Error('内层两侧的参考高度或介电常数差异超出带状线近似范围。')
       byLayer.set(layer, section)
     }
     return byLayer.get(layer)
   }
   const references = new Map()
   const referenceFor = section => {
-    if (!references.has(section.referenceId)) references.set(section.referenceId, indexReferencePlanes(planes, [section]))
-    return references.get(section.referenceId)
+    const key = sectionReferences(section).join('/')
+    if (!references.has(key)) references.set(key, indexReferencePlanes(planes, [section]))
+    return references.get(key)
   }
   function viaModel(vias, from, to) {
-    const byReference = [...new Set([from, to].map(section => section.referenceId))]
-      .map(id => nearVia(vias, references.get(id), grounds))
+    const referenceLayers = [...new Set([...sectionReferences(from), ...sectionReferences(to)])]
+    const byReference = referenceLayers.map(id => nearVia(vias, referenceFor({ referenceId: id }), grounds))
+    const path = checkViaReturn(vias, referenceLayers, referenceLayers.flatMap(id => referenceFor({ referenceId: id })), grounds)
     const clearances = byReference.map(model => model.antipad).filter(value => value !== null)
     const returnPorts = usbHigh && from.referenceId !== to.referenceId ? vias.map(({ point }) => ({
       key: point.map(value => value.toFixed(2)).join('/'), point,
@@ -301,7 +304,7 @@ function layoutGeometry({ stackup, planes, grounds }, usbHigh) {
         .flatMap(plane => [[0, 0], [20, 0], [-20, 0], [0, 20], [0, -20], [32, 0], [-32, 0], [0, 32], [0, -32]]
           .map(([x, y]) => planeAt([plane], [point[0] + x, point[1] + y])).filter(Boolean)))],
     })) : undefined
-    return { ...byReference[0], antipad: clearances.length ? Math.min(...clearances) : null, ...(returnPorts ? { returnPorts } : {}),
+    return { ...byReference[0], referenceLayers, ...path, antipad: clearances.length ? Math.min(...clearances) : null, ...(returnPorts ? { returnPorts } : {}),
       incompleteClearance: clearances.length !== byReference.length }
   }
   function modelBranch(steps) {
@@ -325,9 +328,9 @@ function layoutGeometry({ stackup, planes, grounds }, usbHigh) {
     }
     return { lines, length }
   }
-  const scale = { mm: 1, mil: MIL, um: 0.001, 'μm': 0.001, 'µm': 0.001, in: 25.4, inch: 25.4 }[String(stackup.unit).toLowerCase().trim()]
+  const scale = stackScale(stackup)
   function backingFor(layer, section) {
-    if (!usbHigh) return undefined
+    if (!usbHigh || section.kind === 'stripline') return undefined
     const base = { isPower: isPowerReference }
     const ordered = layer === 2 ? [...stackup.layers].reverse() : stackup.layers
     const index = ordered.findIndex(item => item.layerId === layer)

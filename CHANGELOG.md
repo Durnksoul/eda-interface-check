@@ -1,5 +1,18 @@
 # 版本记录 · Changelog
 
+## v0.9
+
+| 路线图 | 本版交付 |
+| --- | --- |
+| v0.8.17 | 保留已接入通道求解的 IBIS Input/I/O 接收端 RLC 和 Touchstone 1.x 双端口、四端口无源模型。 |
+| v0.8.18 | 保留 15 条在线器件模型及可选原厂资料补模。已校验并保存的模型可离线复用。 |
+| v0.8.19 | 内层对称带状线加入 HDMI 和通用通道求解。按孔实际接入层计算有效孔段，换参考面时核对地孔或电源参考回流。 |
+| v0.8.20 | 从版图定位参考开口、换层回流、阻抗偏差及相邻线并行耦合。受支持的对称截面提供近端耦合估计，可比较多个近邻同时切换。 |
+| v0.8.21 | 一次提取有网名信号走线，包含低速信号。先出首轮结果，随后计算选定数量的重点通道。可选 AI 只收量化特征，应用内建规则保护高风险项。 |
+| v0.8.22 | 逐网查看结果、条件、缺项及坐标。提供线宽、线距和回流改进建议，使用相同初筛模型比较可计算的情景。可导出 JSON 和 Markdown。 |
+
+Added whole-board screening, centered stripline, reference transitions, nearby-net coupling, optional AI depth selection and per-net reports. The board remains read-only. Scenario comparisons use the same reduced-order models as the original estimate. IBIS/Touchstone integration and the expanded online part library are preserved.
+
 ## v0.8.18（本地测试版 · Local test build）
 
 - 在线扩充目录含 15 条模型，新增五条 ESD 和五条串联 R/C/L 标称模型。旧在线地址继续提供原来的五条 ESD。在线库和本机库支持按类别浏览。

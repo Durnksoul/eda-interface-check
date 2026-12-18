@@ -2,7 +2,7 @@ import { compileChannelModels } from './channel-models.mjs'
 import { makeEye, prepare, transfer } from './hdmi-channel.mjs'
 import { appendLoadedLine, channelCases, isPowerReference, localizedLoads, referenceLine, returnCoverage,
   returnGeometry, RETURN_SEARCH_MM, SPEED_OF_LIGHT, viaParts } from './channel-discontinuities.mjs'
-import { microstripParameters } from './microstrip.mjs'
+import { differentialFactor, lineParameters } from './stackup-channel.mjs'
 import { estimateUsbReturnPadNetwork, evaluateUsbReturnPaths } from './usb-return-path.mjs'
 import { prepareUsbNetwork, usbNetworkCoverage, usbNetworkResponse } from './usb2-network.mjs'
 import { dphyRatingsFromNetlist } from './signal-components.mjs'
@@ -45,9 +45,9 @@ function assemble(layout, differential, scenario, candidate) {
     for (const original of span.lines) {
       const line = referenceLine(original, scenario)
       const { section, width } = line
-      const cross = microstripParameters(width, section)
-      if (!cross || !Number.isFinite(cross.ohms)) throw new Error('走线截面超出微带模型范围。')
-      const coupling = height => differential ? 2 * (1 - 0.48 * Math.exp(-0.96 * line.gap / height)) : 1
+      const cross = lineParameters(width, section)
+      if (!cross || !Number.isFinite(cross.ohms)) throw new Error('走线截面超出传输线模型范围。')
+      const coupling = height => differential ? differentialFactor({ ...section, height }, line.gap) : 1
       const ordinary = coupling(section.height) * cross.ohms
       const hasReference = line.ground || (scenario.modeledRails ?
         scenario.modeledRails.has(line.ref) : scenario.adjacentPower && isPowerReference(line.ref))
@@ -254,7 +254,7 @@ function simulateChannel(layout, candidate, mode, plotData, models) {
     high: Math.max(3 * mode.frequencyMHz * 1e6, ['nrz', 'cmos'].includes(mode.waveform) ? Math.min(24e9, 8e6 * mode.rateMHz) : 0),
   })
   let meshCases, meshDetail = layout.usbReturnMeshDetail
-  if (usb2 && differential && mode.id === 'high' && layout.usbReturnMeshes?.length) {
+  if ((!usb2 || differential && mode.id === 'high') && layout.usbReturnMeshes?.length) {
     try { meshCases = returnScenarios(layout.usbReturnMeshes) }
     catch (error) { meshDetail = String(error?.message || error) }
   }
@@ -267,7 +267,7 @@ function simulateChannel(layout, candidate, mode, plotData, models) {
   const typical = solveCase(typicalChannel, typicalScenario, candidate, mode, target, false, undefined, undefined, external)
   const meshChecks = []
   let stress
-  if (meshCases) {
+  if (meshCases && usb2) {
     const crossScenario = { ...stressScenario, ...meshCases[0] }
     const strong = [{ profile: 'stress', route: channel, scenario: stressScenario },
       { profile: 'typical', route: model(crossScenario), scenario: crossScenario }]
@@ -339,6 +339,8 @@ function simulateChannel(layout, candidate, mode, plotData, models) {
         '缺可核对的高频回流路径。')) : `未确认长度超过 ${groundThresholdMm.toFixed(2)} mm 门限。`)],
     [allVias.some(via => via.returnDistance === null && via.antipad === null),
       '有换层过孔缺少可核对的回流孔和避空。'],
+    [!usb2 && !meshCoversReturn && allVias.some(via => via.returnVerified === false),
+      '有信号换层的两参考面之间缺可核对的高频回流。'],
     [layout.loading.length, '这些中途焊盘或器件缺少寄生模型：' + layout.loading.join('、') + '。'],
     [joints.some(joint => joint.mismatched), '差分两侧串联器件数值不同，缺少模式转换模型。'],
     [layout.sharedSataWithoutEndpoint, 'USB/SATA 复用网络未接到可确认的 SATA 接口。'],
@@ -389,13 +391,14 @@ function simulateChannel(layout, candidate, mode, plotData, models) {
       '须由两端支持并正确配置所选速率。' + groundReason)
   }
   if (meshCases) {
-    conditions.push('覆铜、过孔、保护器件和去耦组成回流网格。换层点阻抗已纳入眼图，按 5%／20% 差分耦合和 100／300／500 ps 边沿初筛。')
+    conditions.push(usb2 ? '覆铜、过孔、保护器件和去耦组成回流网格。换层点阻抗已纳入眼图，按 5%／20% 差分耦合和 100／300／500 ps 边沿初筛。' :
+      '板内回流网格已纳入通道计算。按 5%／20% 回流寄生耦合及所选档位边沿估算。')
     for (const entry of meshCases[1].summary) {
       const nyquist = [...meshCases[0].summary.find(item => item.rail === entry.rail).ports, ...entry.ports]
         .map(port => port.nyquistOhms)
       conditions.push(`${entry.rail} 换层点在 240 MHz 的回流阻抗为 ${Math.min(...nyquist).toFixed(1)}–${Math.max(...nyquist).toFixed(1)} Ω。器件包括 ${[...new Set(entry.refs)].join('、')}。`)
     }
-  } else if (referenceUnresolved && adjacentPower) conditions.push(...describePowerReturns(powerReferences))
+  } else if (referenceUnresolved && powerReferences.length) conditions.push(...describePowerReturns(powerReferences))
   if (remotePaths.length && !meshCases) {
     conditions.push(...describeUsbReturnPaths(remotePaths))
     const padSummary = describeUsbPadNetwork(padNetwork)
@@ -415,6 +418,7 @@ function simulateChannel(layout, candidate, mode, plotData, models) {
   if (allVias.some(via => via.returnDistance === null || via.returnDistance > 3)) {
     conditions.push('部分换层的最近地过孔距离无法确认或超过 3 mm，需核对过孔回流。')
   }
+  if (allVias.some(via => via.stubMm > 0)) conditions.push('内层接入的未使用过孔段按附加电容估算。高速档位需核对孔段谐振。')
   const openBranchLengths = channel.loading.filter(load => load.pin).map(load => load.lengthMm)
   if ((candidate.typeC || candidate.typeCPorts) && mode.id === 'high' && openBranchLengths.some(length => length > 2.5)) {
     conditions.push('最长 Type-C 开路支线为 ' + Math.max(...openBranchLengths).toFixed(2) +

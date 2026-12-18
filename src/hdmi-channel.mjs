@@ -1,9 +1,9 @@
 import { compileChannelModels } from './channel-models.mjs'
-import { microstrip } from './microstrip.mjs'
+import { differentialFactor, lineParameters } from './stackup-channel.mjs'
 import { defaultHdmiMode, tmdsUnavailable } from './hdmi-mode.mjs'
 import { hdmiEndpointCheck, hdmiEndpointVerdict } from './hdmi-endpoints.mjs'
 
-import { appendLoadedLine, localizedLoads, returnCoverage, returnGeometry, RETURN_SEARCH_MM } from './channel-discontinuities.mjs'
+import { appendLoadedLine, localizedLoads, returnCoverage, returnGeometry, RETURN_SEARCH_MM, viaParts } from './channel-discontinuities.mjs'
 
 const ZREF = 100
 const C0 = 299792458
@@ -27,15 +27,16 @@ const db = a => 20 * Math.log10(Math.max(1e-10, abs(a)))
 
 function crossSection(line) {
   const { section, width } = line
-  const z0 = microstrip(width, section)
-  if (!Number.isFinite(z0) || z0 <= 0) throw new Error('走线截面超出当前微带模型的适用范围。')
+  const cross = lineParameters(width, section)
+  const z0 = cross?.ohms
+  if (!Number.isFinite(z0) || z0 <= 0) throw new Error('走线截面超出当前传输线模型的适用范围。')
   const gap = Math.max(0.11, Math.min(1, line.gap))
-  const correction = 1 - 0.48 * Math.exp(-0.96 * gap / section.height)
+  const correction = differentialFactor(section, section.kind === 'stripline' ? line.gap : gap)
   // Calibrate to the converged PCB1 section only when this geometry and material match.
-  const benchmark = Math.abs(width - 0.10414) < 0.001 && Math.abs(section.height - 0.2103882) < 0.002 &&
+  const benchmark = section.kind !== 'stripline' && Math.abs(width - 0.10414) < 0.001 && Math.abs(section.height - 0.2103882) < 0.002 &&
     Math.abs(section.thickness - 0.0350012) < 0.001 && Math.abs(section.er - 4.4) < 0.05
-  const effectiveEr = benchmark ? 2.446972 : 1 + 0.426 * (section.er - 1)
-  return { ohms: 2 * z0 * correction * (benchmark ? 0.97225 : 1), effectiveEr,
+  const effectiveEr = section.kind === 'stripline' ? cross.effectiveEr : benchmark ? 2.446972 : 1 + 0.426 * (section.er - 1)
+  return { ohms: z0 * correction * (benchmark ? 0.97225 : 1), effectiveEr,
     delay: Math.sqrt(effectiveEr) * 1e-3 / C0, benchmark }
 }
 
@@ -62,15 +63,7 @@ function makeChannel(layout, scenario) {
     }
     const via = layout.vias[i]
     if (!via) continue
-    const hIn = layout.height / 25.4
-    const h = layout.height * 1e-3
-    const spacing = Math.max(0.1, via.spacing) * 1e-3
-    const self = 5.08 * hIn * (Math.log(4 * layout.height / via.hole) + 1)
-    const mutual = 1e9 * MU0 / (2 * Math.PI) * (h * Math.asinh(h / spacing) - Math.hypot(h, spacing) + spacing)
-    const returnExtra = scenario.returnL * (via.returnDistance ?? 4)
-    const anti = Math.max(via.d + 0.1, via.antipad ?? via.d + 0.5)
-    const cPi = 1.41 * span.section.er * hIn * via.d / (anti - via.d) * 0.25e-12
-    parts.push({ type: 'C', value: cPi }, { type: 'L', value: (2 * (self - mutual) + returnExtra) * 1e-9 }, { type: 'C', value: cPi })
+    parts.push(...viaParts({ ...via, antipad: via.antipad ?? via.d + 0.5 }, layout.height, span.section.er, scenario))
   }
   parts.push({ type: 'C', value: scenario.pad * 0.5e-12 })
   return { parts, order, length: at }
@@ -305,7 +298,7 @@ export function simulateHdmi(layout, lane, mode = defaultHdmiMode, plotData = tr
     ...(coverage.unresolvedMm + coverage.branchUnresolvedMm > 0.2 ?
       [`有开口在距走线 ${RETURN_SEARCH_MM} mm 内找不到可核对的地铜。`] : []),
     ...new Set(padLimits.length ? padLimits : missing.length ? ['缺少器件或焊盘模型：' + missing.join('、')] : []),
-    ...(layout.vias.some(via => !via.antipad || via.returnDistance === null || via.returnDistance > 3) ?
+    ...(layout.vias.some(via => !via.antipad || via.returnDistance === null || via.returnDistance > 3 || via.returnVerified === false) ?
       ['有换层过孔缺少可核对的回流孔或避空。'] : []),
   ]
   const insufficient = limits.length > 0
@@ -317,6 +310,7 @@ export function simulateHdmi(layout, lane, mode = defaultHdmiMode, plotData = tr
   ]
   const conditions = [
     ...(external?.conditions ?? []),
+    ...(layout.vias.some(via => via.stubMm > 0) ? ['未使用的过孔段按附加电容估算，需核对高速孔段谐振。'] : []),
     ...(mode.link === 'tmds-scdc' ? ['两端须支持 SCDC 和 TMDS 扰码。'] : []),
     ...(mode.color === 'y420' ? ['两端和 EDID 须支持 YCbCr 4:2:0。'] : []),
   ]

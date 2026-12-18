@@ -1,5 +1,5 @@
 import { currentBoard, readPcbSnapshot } from './pcb-board.mjs'
-import { readSection } from './microstrip.mjs'
+import { channelSection, copperLayerSpan, sectionReferences, stackScale } from './stackup-channel.mjs'
 import { readPartModels } from './part-model-library.mjs'
 import { hdmiEndpoint } from './hdmi-endpoints.mjs'
 
@@ -27,7 +27,7 @@ export function hdmiPairs(connectors) {
   })
 }
 
-export async function readSide(api, net, includeArcs = false) {
+export async function readSide(api, net, includeArcs = false, stackup) {
   const [tracks, vias, parts] = await Promise.all([
     api.pcb_PrimitiveLine.getAll(net), api.pcb_PrimitiveVia.getAll(net),
     api.pcb_Net.getAllPrimitivesByNet(net, ['Pad', 'ComponentPad', 'Arc', 'Polyline', 'Via']),
@@ -46,9 +46,35 @@ export async function readSide(api, net, includeArcs = false) {
   lines.push(...arcs)
   return { net, lines, pads, vias: vias.map(via => {
     const raw = apiVias.find(item => item.globalIndex === via.getState_PrimitiveId())
-    if (raw?.startLayer !== 1 || raw.endLayer !== 2) throw new Error('当前模型只覆盖贯穿顶层和底层的信号过孔。')
-    return { point: [via.getState_X(), via.getState_Y()], d: via.getState_Diameter(), hole: via.getState_HoleDiameter() }
+    const point = [via.getState_X(), via.getState_Y()], d = via.getState_Diameter(), hole = via.getState_HoleDiameter()
+    const rows = stackup?.layers?.filter(row => row.kind === 'copper').map(row => row.layerId) ?? [1, 2]
+    const [start, end] = [rows.indexOf(raw?.startLayer), rows.indexOf(raw?.endLayer)].sort((a, b) => a - b)
+    if (start < 0 || end === start) throw new Error('过孔的起止铜层无法核对。')
+    const layers = rows.slice(start, end + 1)
+    const touched = layers.filter(layer => lines.some(line => line.layer === layer &&
+      segmentDistance(point, line) <= d / 2 + 0.25))
+    if (touched.length > 2) throw new Error('同一过孔连接三个以上铜层，需多分支过孔模型。')
+    const active = touched.length === 2 ? touched : [layers[0], layers.at(-1)]
+    const barrelMm = copperLayerSpan(stackup, active[0], active[1])
+    const fullMm = copperLayerSpan(stackup, layers[0], layers.at(-1))
+    if ((!layers.includes(1) || !layers.includes(2) || active.some(layer => ![1, 2].includes(layer))) && !barrelMm) {
+      throw new Error('过孔跨越内层，但叠层不能给出有效孔段长度。')
+    }
+    const stubMm = barrelMm && fullMm ? Math.max(0, fullMm - barrelMm) : 0
+    return { point, d, hole, layers: active, ...(barrelMm && (!active.includes(1) || !active.includes(2)) ? { barrelMm } : {}), stubMm }
   }) }
+}
+
+export function readCachedSide(api, net, stackup, cache) {
+  if (!cache) return readSide(api, net, true, stackup)
+  if (!cache.has(net)) cache.set(net, readSide(api, net, true, stackup))
+  return cache.get(net)
+}
+
+function segmentDistance([x, y], { a, b }) {
+  const dx = b[0] - a[0], dy = b[1] - a[1]
+  const f = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)))
+  return Math.hypot(x - a[0] - f * dx, y - a[1] - f * dy)
 }
 
 export function arcTracks(arc) {
@@ -89,11 +115,12 @@ export async function readBoardGeometry(api) {
   return { stackup, planes, grounds, refs }
 }
 
-export async function readHdmiLayout(api, snapshot, pair, geometryPromise) {
+export async function readHdmiLayout(api, snapshot, pair, geometryPromise, { boardPartModels, sideCache } = {}) {
   await currentBoard(api, snapshot.board)
   if (!snapshot.pairs.includes(pair)) throw new Error('请重新读取并选择 HDMI 差分对。')
-  const [p, n, geometry, partModels] = await Promise.all([readSide(api, pair.p, true), readSide(api, pair.n, true),
-    geometryPromise ?? readBoardGeometry(api), readPartModels(api, snapshot.components, snapshot.board)])
+  const [geometry, partModels] = await Promise.all([geometryPromise ?? readBoardGeometry(api),
+    boardPartModels ?? readPartModels(api, snapshot.components, snapshot.board)])
+  const [p, n] = await Promise.all([pair.p, pair.n].map(net => readCachedSide(api, net, geometry.stackup, sideCache)))
   await currentBoard(api, snapshot.board)
   return analyzeHdmiLayout({ sides: [p, n], ...geometry, components: snapshot.components, pair, partModels })
 }
@@ -189,9 +216,13 @@ export function sampleSpan(tracks, section, planes, backing) {
     const width = mean(sample.map(item => item.width)) * MIL
     const gap = tracks.length === 2 ?
       Math.max(0, mean(sample.map((item, side) => nearestGap(item.point, tracks[1 - side]) - item.width / 2))) * MIL : 0
+    const layers = sectionReferences(section)
     const nets = sample.map(item => planeAt(planes, item.point))
-    const ref = nets.every(net => net === nets[0]) ? nets[0] : ''
+    const stripline = section.kind === 'stripline'
+    const both = stripline ? sample.flatMap(item => layers.map(id => planeAt(planes.filter(plane => plane.layer === id), item.point))) : []
+    const ref = (stripline ? both : nets).every(net => net === (stripline ? both : nets)[0]) ? (stripline ? both : nets)[0] : ''
     const ground = isGround(ref)
+    if (stripline && !ground) throw new Error('内层走线需要两侧连续且同网的地参考面。')
     const lateral = ground ? 0 : measureReturn(sample, nets, planes)
     const bin = [0.175, 0.225, 0.35, 0.65, 1.0].filter(bound => gap > bound).length
     const power = lateral === null && backing && !backing.isPower(ref) ? powerNets.map(net => ({
@@ -263,13 +294,37 @@ export function nearVia(vias, planes, grounds) {
   }
   radii.sort((a, b) => a - b)
   const d = mean(vias.map(via => via.d)) * MIL
-  return { spacing: vias.length === 2 ? distance(vias[0].point, vias[1].point) * MIL : null, d,
+  const barrels = vias.map(via => via.barrelMm).filter(Number.isFinite)
+  if (barrels.length && (barrels.length !== vias.length || Math.max(...barrels) - Math.min(...barrels) > 0.05)) {
+    throw new Error('差分两侧有效过孔段不一致。')
+  }
+  return { atMm: midpoint.map(value => value * MIL), ...(barrels.length ? { barrelMm: mean(barrels) } : {}), stubMm: Math.max(...vias.map(via => via.stubMm ?? 0)),
+    spacing: vias.length === 2 ? distance(vias[0].point, vias[1].point) * MIL : null, d,
     hole: mean(vias.map(via => via.hole)) * MIL, returnDistance: Number.isFinite(nearest) ? nearest : null,
     antipad: radii.length > 8 * vias.length ? 2 * radii[radii.length >> 1] : null }
 }
 
+export function checkViaReturn(vias, ids, planes, grounds) {
+  if (ids.length < 2) return {}
+  const point = vias[0].point.map((_, i) => mean(vias.map(via => via.point[i])))
+  const byLayer = ids.map(layer => planes.filter(plane => plane.layer === layer))
+  const names = byLayer.map(group => Array.from({ length: 8 }, (_, j) => {
+    const angle = j * Math.PI / 4
+    return planeAt(group, [point[0] + 35 * Math.cos(angle), point[1] + 35 * Math.sin(angle)])
+  }).find(isGround))
+  if (!names[0] || !names.every(net => net === names[0]) || names[0] !== 'GND') return { returnVerified: false }
+  const actual = grounds.reduce((best, ground) => {
+    const separation = distance(ground, point) * MIL
+    if (separation >= best || separation > 3) return best
+    const probes = [[0, 0], [8, 0], [-8, 0], [0, 8], [0, -8]]
+    return byLayer.every(group => probes.some(([dx, dy]) => planeAt(group, [ground[0] + dx, ground[1] + dy]) === names[0])) ?
+      separation : best
+  }, Infinity)
+  return Number.isFinite(actual) ? { returnVerified: true, returnDistance: actual } : { returnVerified: false }
+}
+
 export function indexReferencePlanes(planes, sections) {
-  const relevant = planes.filter(plane => sections.some(section => section.referenceId === plane.layer) && plane.net)
+  const relevant = planes.filter(plane => sections.some(section => sectionReferences(section).includes(plane.layer)) && plane.net)
   return relevant.flatMap(plane => plane.fills.filter(fill => fill.fill).map(fill => ({ ...plane,
     paths: fill.path.complexPolygon.map(path => copperPolygon(path)) })))
 }
@@ -297,8 +352,8 @@ export function analyzeHdmiLayout({ sides, stackup, planes, grounds, refs, compo
       pieces.some((block, i) => !block.length || block.some(line => line.layer !== layers[i])))) {
     throw new Error('P/N 的换层拓扑不一致，当前模型不适用。')
   }
-  const sections = layers.map(layer => readSection(stackup, layer))
-  if (sections.some(({ height, er, thickness }) => !(height > 0 && er >= 1 && thickness > 0))) {
+  const sections = layers.map(layer => channelSection(stackup, layer))
+  if (sections.some(({ height, er, thickness, supported }) => !(height > 0 && er >= 1 && thickness > 0) || supported === false)) {
     throw new Error('实际叠层缺少铜厚、介质厚度或介电常数。')
   }
   const indexed = indexReferencePlanes(planes, sections)
@@ -306,14 +361,17 @@ export function analyzeHdmiLayout({ sides, stackup, planes, grounds, refs, compo
     throw new Error('参考层没有可读取的填充覆铜。');
   }
   const spans = sections.map((section, i) => {
-    const reference = indexed.filter(plane => plane.layer === section.referenceId)
+    const reference = indexed.filter(plane => sectionReferences(section).includes(plane.layer))
     const blocks = routes.map(route => route.pieces[i])
     const span = { ...sampleSpan(blocks, section, reference), layer: layers[i], section }
     return { ...span, marks: collectSpanMarks(blocks, span, reference, sampleSpan) }
   })
-  const vias = routes[0].vias.map((via, i) => nearVia([via, routes[1].vias[i]],
-    indexed.filter(plane => plane.layer === sections[i + 1].referenceId), grounds));
-  const height = stackup.totalThickness * (String(stackup.unit).toLowerCase() === 'mil' ? MIL : 1);
+  const vias = routes[0].vias.map((via, i) => {
+    const ids = [...new Set([...sectionReferences(sections[i]), ...sectionReferences(sections[i + 1])])]
+    const model = nearVia([via, routes[1].vias[i]], indexed.filter(plane => sectionReferences(sections[i + 1]).includes(plane.layer)), grounds)
+    return { ...model, referenceLayers: ids, ...checkViaReturn([via, routes[1].vias[i]], ids, indexed, grounds) }
+  });
+  const height = stackup.totalThickness * stackScale(stackup);
   if (!(height > 0 && height < 10)) throw new Error('无法识别 PCB 总板厚单位。');
   return { spans, vias, height, source, connector: pair.connector, endpoint: hdmiEndpoint(components, pair),
     endpoints: [0, 1].map(end => signals.map(signal => {

@@ -1,3 +1,4 @@
+import { analyzeBoard, boardReportSummary } from '../src/board-report.mjs'
 import { loadHdmiPairs, readBoardGeometry, readHdmiLayout } from '../src/hdmi-layout.mjs'
 import { simulateHdmi } from '../src/hdmi-channel.mjs'
 import { hdmiComparisonModes, hdmiPortDecision, resolveHdmiMode, tmdsUnavailable } from '../src/hdmi-mode.mjs'
@@ -71,6 +72,13 @@ function summarizeChannel({ result, layout, pair }, plotData) {
 
 // Runs inside an official EDA CLI session and dispatches fixed read-only operations.
 export async function run(api, args) {
+  if (args.operation === 'board-report') {
+    const result = await analyzeBoard(api, { boardId: args.boardId, maxChannels: args.maxChannels, allModes: args.allModes === true })
+    return args.summaryOnly === true ? { ...boardReportSummary(result),
+      highRisk: result.nets.filter(net => net.risk >= 65).slice(0, 20).map(({ net, protocol, risk, missing }) => ({ net, protocol, risk, missing })),
+      channels: result.channels.map(({ nets, modes, protocol }) => ({ nets, protocol, modes })),
+    } : result
+  }
   if (args.operation === 'inventory') {
     const snapshot = await routedInventory(api, args.boardId)
     const input = identificationInput(snapshot)

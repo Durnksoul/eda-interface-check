@@ -1,4 +1,4 @@
-import { microstripParameters } from './microstrip.mjs'
+import { lineParameters } from './stackup-channel.mjs'
 
 export const SPEED_OF_LIGHT = 299792458
 export const RETURN_SEARCH_MM = 2.5
@@ -11,6 +11,7 @@ export const channelCases = {
 const MU0 = 4e-7 * Math.PI
 
 export function viaParts(via, height, er, scenario) {
+  height = via.barrelMm ?? height
   const hIn = height / 25.4
   const h = height * 1e-3
   const self = 5.08 * hIn * (Math.log(4 * height / via.hole) + 1)
@@ -25,7 +26,8 @@ export function viaParts(via, height, er, scenario) {
     const values = ports.map(response => response(frequency))
     return values.reduce(([r, x], item) => [r + item[0] / (spacing ? 2 : 1), x + item[1] / (spacing ? 2 : 1)], [0, 0])
   }, coupling: scenario.returnCoupling * (spacing ? 1 : 0.5) }] : []
-  return [{ type: 'C', value: capacitance }, { type: 'L', value: inductance }, ...returnPart, { type: 'C', value: capacitance }]
+  const stub = (via.stubMm ?? 0) / height * capacitance
+  return [{ type: 'C', value: capacitance }, { type: 'L', value: inductance }, ...returnPart, { type: 'C', value: capacitance + stub }]
 }
 
 export function referenceLine(line, scenario) {
@@ -38,8 +40,8 @@ export function returnGeometry(line, stress, adjacentPower = false, modeledRails
   const direct = line.ground || (modeledRails ? modeledRails.has(line.ref) : adjacentPower && isPowerReference(line.ref))
   const lateral = direct ? 0 : line.lateral ?? RETURN_SEARCH_MM
   const section = { ...line.section, height: Math.hypot(line.section.height, lateral * (stress ? 1.55 : 1)) }
-  const cross = microstripParameters(line.width, section)
-  if (!cross || !Number.isFinite(cross.ohms)) throw new Error('走线截面超出微带模型范围。')
+  const cross = lineParameters(line.width, section)
+  if (!cross || !Number.isFinite(cross.ohms)) throw new Error('走线截面超出传输线模型范围。')
   return { ...cross, height: section.height, multiplier: !direct && stress ? 1.12 : 1 }
 }
 

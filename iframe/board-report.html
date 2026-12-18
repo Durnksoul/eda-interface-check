@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>整板仿真报告</title>
+  <link rel="stylesheet" href="/iframe/board-report.css">
+  <script defer src="/iframe/board-report.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>整板仿真报告</h1>
+        <p id="board">读取当前 PCB 的信号走线、回流和相邻网络</p>
+      </div>
+      <div class="exports">
+        <button id="save-md" type="button" disabled>导出 Markdown</button>
+        <button id="save-json" type="button" disabled>导出 JSON</button>
+      </div>
+    </header>
+    <section class="toolbar" aria-label="仿真设置">
+      <button id="run" class="primary" type="button">仿真当前 PCB</button>
+      <label>深入通道 <select id="depth">
+        <option value="0">仅全板首筛</option><option value="4">最多 4 条</option>
+        <option value="8" selected>最多 8 条</option><option value="16">最多 16 条</option><option value="32">最多 32 条</option>
+      </select></label>
+      <label class="check"><input id="all-modes" type="checkbox"> 计算所选通道全部档位</label>
+      <label class="check" title="发送匿名编号和量化风险，板名、网名和坐标留在本地"><input id="ai-on" type="checkbox" disabled> 使用已配置的 AI 分配深度</label>
+      <label id="key-field" hidden>本次 API Key <input id="key" type="password" maxlength="512" autocomplete="off"></label>
+      <p class="status" id="status" role="status">首轮覆盖高速及低速信号，深入档位按选项计算。</p>
+    </section>
+    <div id="results" hidden>
+      <section id="metrics" class="metrics" aria-label="本次结果"></section>
+      <ul class="notes" id="notes" hidden></ul>
+      <div class="report">
+        <section class="results-list" aria-label="信号网络">
+          <div class="filters">
+            <label class="query">查找 <input id="query" type="search" placeholder="网名、协议、端点" autocomplete="off"></label>
+            <label>显示 <select id="filter">
+              <option value="all">所有信号</option><option value="risk">需核对</option>
+              <option value="coupling">含串扰风险</option><option value="done">已深入计算</option>
+            </select></label>
+          </div>
+          <div class="rows" id="rows">
+            <table><thead><tr><th>网络</th><th>板内首筛</th><th>长度</th></tr></thead><tbody id="nets"></tbody></table>
+            <p class="empty" id="empty" hidden>没有匹配网络。</p>
+          </div>
+          <p class="pagination"><button type="button" id="prev">上一页</button><span id="page"></span><button type="button" id="next">下一页</button></p>
+        </section>
+        <section class="details" id="details" aria-label="网络报告"></section>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

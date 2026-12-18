@@ -5,7 +5,7 @@ import { mkdtemp, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { codexBridge, explanationInstructions } from '../src/ai-models.mjs'
+import { codexBridge, explanationInstructions, boardDepthInstructions, validateBoardDepthInput } from '../src/ai-models.mjs'
 import { decodeSignalRows } from '../src/signal-identification.mjs'
 import { codexRecognitionInstructions, expandCodexRecognition, prepareCodexRecognition } from './codex-recognition.mjs'
 import { lookupPartModel } from './part-model-lookup.mjs'
@@ -101,7 +101,7 @@ export function codexRuntime(binary) {
       try {
         const recognition = task === 'identify' ? prepareCodexRecognition(JSON.parse(input)) : null
         const instructions = task === 'part-model' ? (JSON.parse(input).unit ? seriesInstructions : partEvidenceInstructions) :
-          recognition ? codexRecognitionInstructions : explanationInstructions
+          recognition ? codexRecognitionInstructions : task === 'board-depth' ? boardDepthInstructions : explanationInstructions
         const prompt = instructions + '\n仅根据下文提供的数据作答。不要调用工具。\n数据 JSON\n' + (recognition?.input ?? input)
         const answer = readCodexAnswer(await command(binary, args, { cwd, input: prompt, timeoutMs: codexBridge.timeoutMs }))
         if (!recognition) return answer
@@ -132,7 +132,7 @@ async function requestJson(request) {
 
 function verifyInput(value) {
   const { task, input, model } = value ?? {}
-  if (!['identify', 'explain', 'part-model'].includes(task) || typeof model !== 'string' || !modelPattern.test(model) ||
+  if (!['identify', 'explain', 'part-model', 'board-depth'].includes(task) || typeof model !== 'string' || !modelPattern.test(model) ||
       typeof input !== 'string' || !input || input.length > 96000) {
     throw fail(400, '请提供有效的识别任务、模型名称和 PCB 数据。')
   }
@@ -143,6 +143,7 @@ function verifyInput(value) {
     throw fail(400, '缺少 PCB 已布线网名或网表数据。')
   }
   if (task === 'part-model' && !validateEvidenceJob(data)) throw fail(400, '器件证据格式无效。')
+  if (task === 'board-depth' && !validateBoardDepthInput(data)) throw fail(400, '整板计算请求格式无效。')
   return { task, input, model }
 }
 

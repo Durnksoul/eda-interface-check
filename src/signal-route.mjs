@@ -31,7 +31,7 @@ function padContains(pad, point, center, width) {
 export function readCopperGraph(side, refs, parts, sink, partModels) {
   const nodes = [], tracks = [], viaNodes = []
   function nodeAt(layer, point) {
-    if (![1, 2].includes(layer)) throw new Error('当前初筛仅建模顶层和底层走线。')
+    if (!Number.isInteger(layer) || layer < 1) throw new Error('客户端返回了无效走线层。')
     if (!point.every(Number.isFinite)) throw new Error('客户端返回了无效走线坐标。')
     const existing = nodes.find(node => node.layer === layer && distance(node.point, point) < tolerance)
     if (existing) return existing
@@ -57,7 +57,8 @@ export function readCopperGraph(side, refs, parts, sink, partModels) {
   }
   for (const via of side.vias) {
     if (!(via.d > via.hole && via.hole > 0)) throw new Error('信号过孔孔径或焊盘读数无效。')
-    const a = nodeAt(1, via.point), b = nodeAt(2, via.point)
+    const [from, to] = via.layers ?? [1, 2]
+    const a = nodeAt(from, via.point), b = nodeAt(to, via.point)
     join(a, b, { via, length: 0 })
     viaNodes.push({ a, b, radius: via.d / 2 })
   }

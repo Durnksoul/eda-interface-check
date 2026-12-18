@@ -51,6 +51,8 @@ async function buildExtension() {
   const packageFiles = [
     'extension.json', 'iframe/style.css', 'iframe/hdmi.html', 'iframe/signals.html', 'iframe/ai-models.html', 'iframe/model-library.html',
     'README.md', 'CHANGELOG.md', 'AGENTS.md',
+    'iframe/board-report.html', 'iframe/board-report.css', 'src/board-report-app.mjs', 'src/board-report.mjs',
+    'src/board-routing.mjs', 'src/stackup-channel.mjs', 'test/board-report.test.mjs',
     'src/index.js', 'src/pcb-board.mjs', 'src/microstrip.mjs',
     'src/hdmi-layout.mjs', 'src/hdmi-channel.mjs', 'src/hdmi-app.mjs', 'src/hdmi-mode.mjs', 'src/hdmi-endpoints.mjs',
     'src/signal-layout.mjs', 'src/signal-channel.mjs', 'src/signal-app.mjs', 'src/signal-modes.mjs', 'src/signal-nets.mjs',
@@ -76,6 +78,7 @@ async function buildExtension() {
 
   for (const [entry, output, globalName] of [
     ['src/index.js', 'dist/index.js', 'edaEsbuildExportName'],
+    ['src/board-report-app.mjs', 'iframe/board-report.js', undefined],
     ['src/signal-app.mjs', 'iframe/signals.js', undefined],
     ['src/ai-models-app.mjs', 'iframe/ai-models.js', undefined],
     ['src/part-model-panel.mjs', 'iframe/model-library.js', undefined],
@@ -95,7 +98,8 @@ async function buildExtension() {
 
   const outputDirectory = new URL('插件输出目录/', projectDirectory)
   await mkdir(outputDirectory, { recursive: true })
-  const path = new URL(manifest.name + '_v' + manifest.version + '.eext', outputDirectory)
+  const versionLabel = manifest.version.replace(/^(\d+\.\d+)\.0$/, '$1')
+  const path = new URL(manifest.name + '_v' + versionLabel + '.eext', outputDirectory)
   await writeFile(path, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }))
   console.log(fileURLToPath(path))
 }

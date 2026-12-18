@@ -176,6 +176,28 @@ export async function explainResult(api, config, report, apiKey) {
   return { model, text: text.slice(0, 3000) }
 }
 
+export const boardDepthInstructions = '为 PCB 仿真分配计算深度。输入是匿名编号和量化风险。挑出最该深入计算的通道编号，优先检查无参考地、与快边沿相比线路长、相邻耦合强的网络。只输出 JSON {"ids":[整数编号]}，按优先级排列。最多主请求指定的 limit 个编号。不要给出是否能用的判断。'
+
+export function validateBoardDepthInput(input) {
+  return Number.isInteger(input?.limit) && input.limit >= 1 && input.limit <= 32 &&
+    Array.isArray(input.families) && input.families.length <= 16 && input.families.every(name => /^[a-z0-9]+$/.test(name)) &&
+    Array.isArray(input.rows) && input.rows.length <= 64 && input.rows.every(row =>
+      Array.isArray(row) && row.length === 9 && row.every(value => Number.isInteger(value) && value >= 0))
+}
+
+export async function chooseBoardDepth(api, config, input, apiKey) {
+  if (!validateBoardDepthInput(input)) throw new Error('整板计算请求格式有误。')
+  const prompt = '每行依次是 [编号,协议代码(0=未识别，其余为 families 中从 1 起的索引),风险(0–100),长度(毫米),最快边沿(ps),参考面缺口(毫米),过孔数,走线分叉数,端点数]。\n'
+  const { model, text } = await askModel(api, config, boardDepthInstructions,
+    JSON.stringify({ ...input, schema: prompt }), apiKey, 800, 'board-depth')
+  const { ids } = JSON.parse(text.replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, ''))
+  if (!Array.isArray(ids) || !ids.length || ids.length > input.limit || !ids.every(id => Number.isInteger(id) &&
+    input.rows.some(row => row[0] === id)) || new Set(ids).size !== ids.length) {
+    throw new Error('AI 没有返回有效的计算深度。')
+  }
+  return { ids, model }
+}
+
 export function identifyWithModel(api, config, system, input, apiKey) {
   return askModel(api, config, system, input, apiKey, 6000, 'identify')
 }

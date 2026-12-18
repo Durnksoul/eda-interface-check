@@ -19,7 +19,7 @@ function highSpeedClue(value) {
     (highSpeedFamily.test(value) && laneMark.test(value) || /(?:^|[_-])MDI[PN]\d/i.test(value))
 }
 
-export async function loadSignalInventory(api) {
+export async function loadSignalInventory(api, routingPromise) {
   const snapshot = await readPcbSnapshot(api)
   const pinsByNet = new Map(snapshot.names.map(net => [net, []]))
   const named = new Set(snapshot.names)
@@ -33,11 +33,15 @@ export async function loadSignalInventory(api) {
   const routed = new Set()
   let routingError
   try {
-    const groups = await Promise.all([api.pcb_PrimitiveLine.getAll(), api.pcb_PrimitiveArc.getAll()])
-    if (!groups.every(Array.isArray)) throw new Error('客户端没有返回走线或圆弧列表。')
-    for (const track of groups.flat()) {
-      const net = track.getState_Net()
-      if (named.has(net)) routed.add(net)
+    if (routingPromise) {
+      for (const [net, group] of (await routingPromise).byNet) if (named.has(net) && group.segments.length) routed.add(net)
+    } else {
+      const groups = await Promise.all([api.pcb_PrimitiveLine.getAll(), api.pcb_PrimitiveArc.getAll()])
+      if (!groups.every(Array.isArray)) throw new Error('客户端没有返回走线或圆弧列表。')
+      for (const track of groups.flat()) {
+        const net = track.getState_Net()
+        if (named.has(net)) routed.add(net)
+      }
     }
   } catch {
     routingError = '无法核对当前 PCB 的已布线网络。可手动添加，或在支持这些 API 的嘉立创专业版中重试。'

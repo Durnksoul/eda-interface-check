@@ -13,6 +13,10 @@ async function openPanel(page, id, title) {
   }
 }
 
+export function openBoardReport() {
+  return openPanel('/iframe/board-report.html', 'whole-board-report', '整板仿真报告')
+}
+
 export function openSignals() {
   return openPanel('/iframe/screening.html', 'signal-screening', '高速信号初筛')
 }
