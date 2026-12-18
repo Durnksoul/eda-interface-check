@@ -117,6 +117,12 @@ async function request(api, config, path, apiKey, payload) {
   }
 }
 
+export async function getCodexStatus(api) {
+  const state = await request(api, normalize({ provider: 'codex' }), '/status')
+  if (typeof state?.connected !== 'boolean') throw new Error('本机 Codex 桥接未返回登录状态。')
+  return { connected: state.connected, pending: Boolean(state.pending) }
+}
+
 export function connectCodex(api) {
   return request(api, normalize({ provider: 'codex' }), '/login', undefined, {})
 }

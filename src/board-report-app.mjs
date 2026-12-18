@@ -1,4 +1,4 @@
-import { getModelConfig, usesApiKey } from './ai-models.mjs'
+import { codexBridge, connectCodex, getCodexStatus, getModelProfiles, saveModelConfig, usesApiKey } from './ai-models.mjs'
 import { openModelSettings } from './index.js'
 import { currentBoard } from './pcb-board.mjs'
 import { protocolLabels } from './signal-identification.mjs'
@@ -19,39 +19,122 @@ const nPerPage = 36
 const providerLabels = { codex: 'Codex', openai: 'OpenAI Chat Completions', responses: 'OpenAI Responses', claude: 'Claude' }
 const decisionLabels = { works: '预计能用', conditional: '满足条件时预计能用', fails: '预计不能用', unknown: '数据不足' }
 let report, selected, config, finished, page = 0, busy = false, readingConfig = false, configError = false
+let codexState, codexError = '', checkingCodex = false, loginPoll
 
 function aiControls() {
-  const ready = Boolean(providerLabels[config?.provider])
+  const configured = Boolean(providerLabels[config?.provider])
+  const codex = config?.provider === 'codex'
+  const ready = configured && (!codex || Boolean(codexState?.connected))
   const enabled = Number(get('depth').value) > 0
   get('run').disabled = busy
-  get('ai-settings').disabled = busy
-  get('reload-ai').disabled = busy || readingConfig
-  get('run-ai').disabled = busy || readingConfig || !ready || !enabled
+  get('ai-settings').disabled = busy || readingConfig || checkingCodex
+  get('choose-codex').disabled = busy || readingConfig || checkingCodex
+  get('choose-codex').hidden = codex && Boolean(codexState?.connected)
+  get('codex-login').disabled = busy || readingConfig || checkingCodex || Boolean(codexState?.pending)
+  get('codex-login').hidden = !codex || !codexState || codexState.connected
+  get('reload-ai').disabled = busy || readingConfig || checkingCodex
+  get('run-ai').disabled = busy || readingConfig || checkingCodex || !ready || !enabled
   get('all-modes').disabled = busy || !enabled
   get('depth').disabled = busy
   get('key').disabled = busy
-  get('key-field').hidden = !ready || !usesApiKey(config.provider)
+  get('key-field').hidden = !configured || !usesApiKey(config.provider)
   const indicator = get('ai-state')
   indicator.dataset.state = ready && !configError ? 'ready' : 'unavailable'
-  indicator.textContent = readingConfig ? '正在读取配置' : configError ? '读取配置失败' :
-    ready ? providerLabels[config.provider] + ' · ' + (config.model === 'auto' ? '默认模型' : config.model) : '未配置联网模型'
-  get('ai-hint').textContent = !enabled ? '选择 4 条或更多深入通道后，可启用 AI 分配。' :
-    ready ? '只有候选通道超过上限时才联网。请求包含匿名编号和量化特征。仿真由本机完成。' :
-    '在模型设置中选择 Codex、OpenAI 或 Claude，保存后刷新配置。'
+  indicator.textContent = readingConfig && !configured ? '正在读取配置' : configError ? '读取配置失败' :
+    configured ? providerLabels[config.provider] + ' · ' + (config.model === codexBridge.autoModel ? '默认模型' : config.model) : '未配置联网模型'
+  get('ai-hint').textContent = !configured ? '可直接选择 Codex，也可在模型设置中选 OpenAI 或 Claude。' :
+    !enabled ? '深入通道上限设为 4 条或更多后，可运行 AI 分配。' :
+      '候选通道超过上限时才请求 AI 分配。仿真由本机完成。'
+  const login = get('codex-state')
+  login.hidden = !codex && !codexError
+  login.textContent = checkingCodex ? '正在检查本机 Codex 登录。' : codexError ? codexError :
+    codexState?.connected ? '已连接本机 Codex 的 ChatGPT 登录。' : codexState?.pending ?
+      '等待浏览器登录。完成后会自动复查，也可点击「刷新配置」。' :
+      codexState ? '本机桥接可用。请点击「登录 Codex」，用当前 ChatGPT 账号完成授权。' : ''
+}
+
+async function readCodexConnection() {
+  codexError = ''
+  if (config?.provider !== 'codex') {
+    stopLoginPoll()
+    codexState = undefined
+    return
+  }
+  try {
+    codexState = await getCodexStatus(eda)
+    if (codexState.connected) stopLoginPoll()
+  } catch (error) {
+    codexState = undefined
+    codexError = errorText(error)
+    stopLoginPoll()
+  }
 }
 
 async function refreshModel() {
-  if (busy || readingConfig) return
+  if (busy || readingConfig || checkingCodex) return
   readingConfig = true
   aiControls()
   try {
-    config = await getModelConfig(eda)
+    config = (await getModelProfiles(eda)).selected
     configError = false
+    await readCodexConnection()
   } catch {
     config = undefined
+    codexState = undefined
+    codexError = ''
+    stopLoginPoll()
     configError = true
   } finally {
     readingConfig = false
+    aiControls()
+  }
+}
+
+async function chooseCodex() {
+  if (busy || readingConfig || checkingCodex) return
+  checkingCodex = true
+  aiControls()
+  try {
+    const { profiles } = await getModelProfiles(eda)
+    config = await saveModelConfig(eda, profiles.codex ?? { provider: 'codex' })
+    configError = false
+    if (get('depth').value === '0') get('depth').value = '8'
+    await readCodexConnection()
+  } catch (error) {
+    codexError = errorText(error)
+  } finally {
+    checkingCodex = false
+    aiControls()
+  }
+}
+
+function stopLoginPoll() {
+  clearTimeout(loginPoll)
+  loginPoll = undefined
+}
+
+function watchCodexLogin(until) {
+  stopLoginPoll()
+  loginPoll = setTimeout(async () => {
+    await refreshModel()
+    if (config?.provider === 'codex' && codexState?.pending && Date.now() < until) watchCodexLogin(until)
+  }, 4000)
+}
+
+async function loginCodex() {
+  if (busy || readingConfig || checkingCodex || config?.provider !== 'codex') return
+  checkingCodex = true
+  codexError = ''
+  aiControls()
+  try {
+    const state = await connectCodex(eda)
+    codexState = { connected: Boolean(state.connected), pending: !state.connected }
+    if (codexState.pending) watchCodexLogin(Date.now() + 120000)
+  } catch (error) {
+    codexError = errorText(error)
+    stopLoginPoll()
+  } finally {
+    checkingCodex = false
     aiControls()
   }
 }
@@ -263,7 +346,7 @@ function render(result) {
 }
 
 async function run(online) {
-  if (busy) return
+  if (busy || (online && get('run-ai').disabled)) return
   const maxChannels = Number(get('depth').value)
   let apiKey = online ? get('key').value.trim() : ''
   if (online && usesApiKey(config?.provider) && !apiKey) {
@@ -312,6 +395,8 @@ async function save(format) {
 }
 get('run').addEventListener('click', () => run(false))
 get('run-ai').addEventListener('click', () => run(true))
+get('choose-codex').addEventListener('click', chooseCodex)
+get('codex-login').addEventListener('click', loginCodex)
 get('ai-settings').addEventListener('click', openModelSettings)
 get('reload-ai').addEventListener('click', refreshModel)
 window.addEventListener('focus', refreshModel)

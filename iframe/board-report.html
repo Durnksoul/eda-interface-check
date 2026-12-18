@@ -38,8 +38,11 @@
             <input id="key" type="password" maxlength="512" autocomplete="off" aria-describedby="ai-hint key-error">
           </label>
           <p id="key-error" role="alert" hidden></p>
+          <p id="codex-state" class="aside" role="status" hidden></p>
           <div class="method-actions">
             <button id="run-ai" class="primary" type="button" disabled>用联网 AI 分配并仿真</button>
+            <button id="choose-codex" type="button">使用当前 Codex</button>
+            <button id="codex-login" type="button" hidden>登录 Codex</button>
             <button id="ai-settings" type="button">配置 AI 模型</button>
             <button id="reload-ai" class="quiet" type="button">刷新配置</button>
           </div>

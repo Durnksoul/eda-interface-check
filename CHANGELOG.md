@@ -1,5 +1,11 @@
 # 版本记录 · Changelog
 
+## v0.9.2（本地测试版 · Local test build）
+
+- 整板报告新增「使用当前 Codex」。直接复用官方 CLI 已登录的 ChatGPT 账号，保留扩展中已选的 Codex 模型。仅首筛时点击该入口，深入通道上限会切到默认的 8 条。
+- 显示本机桥接、登录和等待浏览器授权的状态。未登录时可从报告发起官方登录，授权后自动回读。
+- The whole-board report now selects the existing Codex CLI sign-in directly, preserves the saved model, and shows bridge and browser login status.
+
 ## v0.9.1（本地测试版 · Local test build）
 
 - 整板仿真报告顶部提供「用联网 AI 分配并仿真」和「用本地规则仿真」。显示所选服务及模型、当次凭据提示、AI 请求状态、推荐采纳数，以及计算名单或顺序变化。

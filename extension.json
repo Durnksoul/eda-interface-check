@@ -3,7 +3,7 @@
   "uuid": "4e795ff631e04cc2b7ea8e84c1fd8e6f",
   "displayName": "PCB信号仿真",
   "description": "整板信号初筛与优化报告，支持高速接口分档仿真、回流与相邻串扰评估",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "publisher": "soul",
   "engines": { "eda": ">=4.1.105 <5.0.0" },
   "categories": "PCB",

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import test from 'node:test'
 import { createCodexBridge, readCodexAnswer } from '../cli/codex-bridge.mjs'
+import { getCodexStatus } from '../src/ai-models.mjs'
 import { expandCodexRecognition, prepareCodexRecognition } from '../cli/codex-recognition.mjs'
 
 test('Codex bridge checks login before routing PCB jobs and accepts its completed answer', async t => {
@@ -35,6 +36,13 @@ test('Codex bridge checks login before routing PCB jobs and accepts its complete
   assert.equal((await post('/v1/login')).status, 200)
   assert.equal(logins, 1)
   connected = true
+  const api = { sys_ClientUrl: { request: (url, method, _body, options) => {
+    assert.equal(method, 'GET')
+    assert.equal(new URL(url).pathname, '/v1/status')
+    return fetch(base + '/v1/status', { headers: options.headers })
+  } } }
+  assert.deepEqual(await getCodexStatus(api), { connected: true, pending: false })
+  assert.equal(logins, 1)
   assert.equal((await post('/v1/pcb', null)).status, 400)
   assert.deepEqual(await (await fetch(base + '/v1/models', { headers })).json(), { data: [{ id: 'auto' }] })
   assert.deepEqual(await (await post('/v1/pcb', job)).json(), { text: reply, model: 'auto' })
