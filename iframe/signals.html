@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>高速接口初筛</title>
   <link rel="stylesheet" href="/iframe/style.css">
-  <script defer src="/iframe/signals.js"></script>
+
 </head>
 <body class="impedance hdmi">
   <header class="toolbar">
-    <div><h1>高速信号初筛</h1><div id="board"></div></div>
+    <div><h1>接口仿真</h1><div id="board"></div></div>
     <button id="reload" type="button">重新读取 PCB</button>
   </header>
   <main>
@@ -23,6 +23,10 @@
         <button id="identify-selection" type="submit" hidden>只识别选中的网络</button>
       </div>
     </form>
+    <details id="identification-details" class="impedance-card" hidden>
+      <summary id="identification-details-title">查看候选核对原因</summary>
+      <ul id="identification-rejected"></ul>
+    </details>
     <form id="signal-form" class="impedance-card">
       <fieldset id="signal-fields" disabled>
         <div class="field-grid">
@@ -33,6 +37,17 @@
           <label>速率档位<select id="mode"></select></label>
           <button id="analyze" class="primary" type="submit">仿真初筛</button>
           <button id="compare-modes" type="button">比较各档位</button>
+        </div>
+        <div id="basic-controls" class="actions" hidden>
+          <button class="primary" id="basic-one" type="button">计算所选线</button>
+          <button id="basic-group" type="button" hidden>总线时序与分档</button>
+          <details id="timing-settings" hidden><summary>主控时序假设</summary>
+            <label>建立 ns <input type="number" id="mem-setup" value="1" min="0" step="any"></label>
+            <label>保持 ns <input type="number" id="mem-hold" value="0.5" min="0" step="any"></label>
+            <label>最迟输出 ns <input type="number" id="mem-output" value="2" min="0" step="any"></label>
+            <label>额外余量 ns <input type="number" id="mem-guard" value="0.3" min="0" step="any"></label>
+            <label>追加档位 MHz <input type="number" id="mem-clock" min="0.1" step="any" placeholder="可选"></label>
+          </details>
         </div>
         <p id="mode-note" class="field-note"></p>
       </fieldset>
@@ -83,6 +98,36 @@
       </form>
     </details>
     <!-- HDMI_CONTROLS -->
+    <section id="sd-panel" class="impedance-card" hidden>
+      <h2>TF / microSD 整口初筛</h2>
+      <p id="sd-connector" class="field-note"></p>
+      <form id="sd-form">
+        <fieldset id="sd-fields">
+          <div class="field-grid">
+            <label>总线方式<select id="sd-bus"></select></label>
+            <label>速率档位<select id="sd-mode"></select></label>
+          </div>
+          <div class="actions">
+            <button type="submit" class="primary">判断整个卡口</button>
+            <button id="sd-compare" type="button">比较各档位</button>
+          </div>
+        </fieldset>
+      </form>
+      <p id="sd-status" role="status" aria-live="polite"></p>
+      <table class="impedance-table">
+        <thead><tr><th scope="col">档位</th><th scope="col">板内判断</th><th scope="col">信号、时延与条件</th></tr></thead>
+        <tbody id="sd-results"></tbody>
+      </table>
+    </section>
+    <section id="basic-report" class="impedance-card" hidden>
+      <h2 id="basic-title">基础初筛</h2>
+      <div id="timing-report"></div>
+      <p id="basic-condition" class="field-note"></p>
+      <table class="impedance-table">
+        <thead><tr><th scope="col">网络与端点</th><th scope="col">阻抗、回流与支路</th><th scope="col">时延与缺项</th></tr></thead>
+        <tbody id="basic-results"></tbody>
+      </table>
+    </section>
     <section id="mode-comparison" class="impedance-card" hidden>
       <h2>各档位判断</h2>
       <p id="mode-comparison-signal"></p>

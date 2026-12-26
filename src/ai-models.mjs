@@ -1,30 +1,47 @@
+import { startAgentBridge } from './codex-start.mjs'
+
 const key = 'signal-simulation.local-ai'
-export const codexBridge = { base: 'http://127.0.0.1:33784/v1', header: 'X-PCB-Codex', autoModel: 'auto', timeoutMs: 180000 }
-export const explanationInstructions = '你是 PCB 信号完整性结果解读助手。解释给定的板内仿真数值，保持工程筛查结论并明确适用范围。用简短中文回答，避免推测未提供的数据。'
+export function sameApiTarget(previous, next) {
+  return usesApiKey(previous?.provider) && previous.provider === next?.provider && previous.base === next.base
+}
+
+export const agentBridge = { base: 'http://127.0.0.1:33784/v1', header: 'X-PCB-Codex', autoModel: 'auto', timeoutMs: 180000 }
+export const explanationInstructions = '你是 PCB 信号与电源完整性结果解读助手。解释给定的板内仿真数值，保持工程筛查结论并明确适用范围。用简短中文回答，避免推测未提供的数据。'
 const providers = {
   openai: { base: 'https://api.openai.com/v1', models: '/models', chat: '/chat/completions', remote: true },
   responses: { base: 'https://api.openai.com/v1', models: '/models', chat: '/responses', remote: true },
   claude: { base: 'https://api.anthropic.com/v1', models: '/models', chat: '/messages', remote: true },
-  codex: { base: codexBridge.base, models: '/models', chat: '/pcb' },
+  deepseek: { base: 'https://api.deepseek.com', models: '/models', chat: '/chat/completions', remote: true },
+  codex: { base: agentBridge.base, chat: '/agent/pcb' },
+  claudeCode: { base: agentBridge.base, chat: '/agent/pcb' },
+  dsh: { base: agentBridge.base, chat: '/agent/pcb' },
 }
 
 export const defaultBase = provider => providers[provider]?.base || ''
 export const usesApiKey = provider => providers[provider]?.remote === true
+export const agentLabels = { codex: 'OpenAI Codex', claudeCode: 'Claude Code', dsh: 'DeepSeek Harness' }
+export const providerLabels = { ...agentLabels, openai: 'OpenAI Chat Completions', responses: 'OpenAI Responses',
+  claude: 'Claude Messages', deepseek: 'DeepSeek API' }
+export const usesAgent = provider => Object.hasOwn(agentLabels, provider)
+export const agentModelPattern = /^[a-z\d][a-z\d._-]{0,80}$/i
 const rulesOnly = Object.freeze({ provider: 'off', base: '', model: '' })
 const isTextModel = (name, type) => typeof name === 'string' && name.trim() &&
   !/^(?:embed|embedding|rerank|reranker)$/i.test(type ?? '') &&
   !/(?:^|[/:._-])(?:embed|embedding|rerank|reranker)(?:$|[/:._-])/i.test(name)
 
 export function canUseModel(config, apiKey) {
-  return config?.provider === 'codex' ||
+  return usesAgent(config?.provider) ||
     Boolean(usesApiKey(config?.provider) && isTextModel(config.model) && String(apiKey ?? '').trim())
 }
 
 function normalize(config) {
   if (!config || !Object.hasOwn(providers, config.provider)) return rulesOnly
   const { provider } = config
-  if (provider === 'codex') return { provider, base: codexBridge.base,
-    model: String(config.model || codexBridge.autoModel).trim() || codexBridge.autoModel }
+  if (usesAgent(provider)) {
+    const model = String(config.model ?? '').trim() || agentBridge.autoModel
+    if (!agentModelPattern.test(model)) throw new Error('请填写官方 CLI 支持的模型 ID。')
+    return { provider, base: agentBridge.base, model }
+  }
   let url
   try {
     url = new URL(String(config.base || providers[provider].base).trim())
@@ -35,7 +52,7 @@ function normalize(config) {
     throw new Error('请填写不含凭据和查询参数的 HTTPS API 基础地址。')
   }
   let path = url.pathname.replace(/\/+$/, '')
-  path = path.replace(/\/(?:chat\/completions|responses|messages|models)$/i, '') || '/v1'
+  path = path.replace(/\/(?:chat\/completions|responses|messages|models)$/i, '') || (provider === 'deepseek' ? '' : '/v1')
   if (provider === 'claude' && !/\/v\d+$/i.test(path)) path += '/v1'
   return { provider, base: url.origin + path, model: String(config.model || '').trim() }
 }
@@ -49,7 +66,24 @@ function readSavedConfig(config) {
   }
 }
 
-export async function getModelProfiles(api) {
+const profileReads = new WeakMap()
+if (typeof window !== 'undefined' && typeof eda !== 'undefined' && window.addEventListener) {
+  window.addEventListener('focus', () => profileReads.delete(eda))
+}
+
+// Cache normalized, non-secret settings within one panel. Invalidate after save or focus change.
+export async function getModelProfiles(api, refresh = false) {
+  let entry = profileReads.get(api)
+  if (!entry || refresh || Date.now() >= entry.until) {
+    entry = { until: Date.now() + 3000, value: loadProfiles(api) }
+    profileReads.set(api, entry)
+    entry.value.catch(() => { if (profileReads.get(api) === entry) profileReads.delete(api) })
+  }
+  const { selected, profiles } = await entry.value
+  return { selected: { ...selected }, profiles: Object.fromEntries(Object.entries(profiles).map(([id, item]) => [id, { ...item }])) }
+}
+
+async function loadProfiles(api) {
   const stored = await api.sys_Storage.getExtensionUserConfig(key)
   const selected = readSavedConfig(stored?.selected ?? stored)
   const profiles = {}
@@ -61,8 +95,8 @@ export async function getModelProfiles(api) {
   return { selected, profiles }
 }
 
-export async function getModelConfig(api) {
-  return (await getModelProfiles(api)).selected
+export async function getModelConfig(api, refresh = false) {
+  return (await getModelProfiles(api, refresh)).selected
 }
 
 export async function saveModelConfig(api, config) {
@@ -70,17 +104,18 @@ export async function saveModelConfig(api, config) {
   const explicit = selected.provider !== 'off'
   if (explicit && !selected.model) throw new Error('请选择或填写模型 ID。')
   if (explicit && !isTextModel(selected.model)) throw new Error('请选择能生成文本的对话模型。')
-  const { profiles } = await getModelProfiles(api)
+  const { profiles } = await getModelProfiles(api, true)
   if (explicit) profiles[selected.provider] = selected
   const saved = await api.sys_Storage.setExtensionUserConfig(key, { selected, profiles })
   if (saved === false) throw new Error('嘉立创 EDA 未保存模型配置。')
+  profileReads.delete(api)
   return selected
 }
 
 async function request(api, config, path, apiKey, payload) {
   const data = payload === undefined ? undefined : JSON.stringify(payload)
   const headers = data === undefined ? {} : { 'Content-Type': 'application/json' }
-  if (config.provider === 'codex') headers[codexBridge.header] = '1'
+  if (usesAgent(config.provider)) headers[agentBridge.header] = '1'
   if (usesApiKey(config.provider)) {
     const credential = String(apiKey || '').trim()
     if (!credential || /[\r\n]/.test(credential)) throw new Error('请填写有效的 API Key。')
@@ -96,15 +131,21 @@ async function request(api, config, path, apiKey, payload) {
   try {
     response = await api.sys_ClientUrl.request(config.base + path,
       data === undefined ? 'GET' : 'POST', data, { headers })
-  } catch {
-    throw new Error(config.provider === 'codex' ?
-      '连接本机 Codex 桥接失败。请先运行 npm run codex:bridge，并允许扩展外部交互。' :
-      '连接 API 失败。请检查地址、扩展的外部交互权限及 API 的跨域设置。')
+  } catch (error) {
+    if (/外部交互权限|external interaction permission/i.test(String(error?.message ?? error))) {
+      throw new Error('外部交互权限未开启。请在扩展管理器允许 PCB信号仿真的外部交互。')
+    }
+    if (usesAgent(config.provider)) {
+      throw Object.assign(new Error('无法连接本机 Agent 桥接。请在 AI 模型中保存并运行内置助手，确认外部交互权限已开启。'), { bridgeOffline: true })
+    }
+    throw new Error('连接 API 失败。请检查地址、扩展的外部交互权限及 API 的跨域设置。')
   }
   if (!response?.ok) {
-    if (config.provider === 'codex') {
+    if (usesAgent(config.provider)) {
+      if (response?.status === 404) throw Object.assign(new Error('请更新配套 Agent 桥接助手，再重新登录 Windows。'), { status: 404 })
       const body = await response?.json().catch(() => undefined)
-      throw new Error(body?.error || '本机 Codex 桥接请求失败。请在 AI 模型设置中检查连接。')
+      const fallback = '本机 Agent 桥接请求失败，请在 AI 设置中重新检测。'
+      throw Object.assign(new Error(body?.error || fallback), { status: response?.status })
     }
     const notes = { 401: '请检查 API Key', 403: '请检查密钥或模型权限', 404: '请检查 API 基础地址或模型 ID', 429: '已达到限流或额度上限' }
     const hint = notes[response?.status]
@@ -117,19 +158,54 @@ async function request(api, config, path, apiKey, payload) {
   }
 }
 
-export async function getCodexStatus(api) {
-  const state = await request(api, normalize({ provider: 'codex' }), '/status')
-  if (typeof state?.connected !== 'boolean') throw new Error('本机 Codex 桥接未返回登录状态。')
-  return { connected: state.connected, pending: Boolean(state.pending) }
+async function requestAgent(api, config, path, payload) {
+  const send = () => request(api, config, path, undefined, payload)
+  try { return await send() }
+  catch (error) {
+    if (payload !== undefined || !error.bridgeOffline || !(await startAgentBridge(api))) throw error
+    return send()
+  }
 }
 
-export function connectCodex(api) {
-  return request(api, normalize({ provider: 'codex' }), '/login', undefined, {})
+export async function getAgentStatus(api, agent, refresh = false) {
+  const route = '/agent/status'
+  const config = normalize({ provider: 'codex' })
+  const query = [agent && 'agent=' + encodeURIComponent(agent), refresh && 'refresh=1'].filter(Boolean).join('&')
+  let state
+  try { state = await requestAgent(api, config, route + (query ? '?' + query : '')) }
+  catch (error) {
+    if (!query || error.status !== 404) throw error
+    state = await requestAgent(api, config, route) // Legacy helper only supports the all-agent probe.
+  }
+  if (!Array.isArray(state.agents)) throw new Error('桥接未返回 Agent 列表，请更新配套助手。')
+  return state.agents
+}
+
+export function testAgent(api, config) {
+  const selected = normalize(config)
+  if (!usesAgent(selected.provider)) throw new Error('请选择本机 Agent。')
+  return requestAgent(api, selected, '/agent/test', { agent: selected.provider, model: selected.model })
+}
+
+export function describeAgent(state) {
+  const versions = state?.version ? ' · ' + state.version : ''
+  const billing = { account: '账号登录，实际额度由官方服务决定', 'api-key': 'API Key 配置',
+    external: '第三方服务配置', 'account-route': 'DeepSeek 账号通道，登录状态待测试', unknown: '计费渠道未知' }
+  switch (state?.state) {
+    case 'missing': return '未找到官方 CLI'
+    case 'desktop-only': return '发现桌面程序痕迹，未找到可调用的官方 CLI'
+    case 'invalid-path': return '指定的 CLI 路径无效'
+    case 'unavailable': return '找到程序，CLI 版本检测失败' + (state.detail ? ' · ' + state.detail : '')
+    case 'available':
+      return 'CLI 可调用' + versions + ' · ' + (state.auth === 'signed-out' ? '未登录或未配置' :
+        state.auth === 'ready' ? billing[state.billing] : state.billing === 'account-route' ? billing[state.billing] : '登录和计费状态未知')
+    default: return '尚未检测'
+  }
 }
 
 export async function listModels(api, config, apiKey) {
   const selected = normalize(config)
-  if (!Object.hasOwn(providers, selected.provider)) return []
+  if (!usesApiKey(selected.provider)) return []
   const url = providers[selected.provider].models
   const models = []
   const cursors = new Set()
@@ -154,8 +230,8 @@ async function askModel(api, config, system, input, apiKey, maxTokens, task) {
   const common = { model: selected.model, stream: false }
   const path = providers[selected.provider].chat
   let content, cached
-  if (selected.provider === 'codex') {
-    const data = await request(api, selected, path, undefined, { model: selected.model, task, input })
+  if (usesAgent(selected.provider)) {
+    const data = await requestAgent(api, selected, path, { agent: selected.provider, model: selected.model, task, input })
     content = data.text
     cached = data.cached === true
   } else if (selected.provider === 'claude') {
@@ -168,13 +244,19 @@ async function askModel(api, config, system, input, apiKey, maxTokens, task) {
   } else {
     const limit = new URL(selected.base).hostname === 'api.openai.com' ?
       { max_completion_tokens: maxTokens, store: false } : { max_tokens: maxTokens }
-    const data = await request(api, selected, path, apiKey, { ...common, messages, ...limit })
+    const data = await request(api, selected, path, apiKey, { ...common, messages, ...limit,
+      ...(selected.provider === 'deepseek' && new URL(selected.base).hostname === 'api.deepseek.com' ? { thinking: { type: 'disabled' } } : {}) })
     content = data.choices?.[0]?.message?.content
   }
   if (typeof content !== 'string' || !content.trim()) throw new Error('所选模型没有返回有效文本。')
-  const model = selected.provider === 'codex' ?
-    (selected.model === codexBridge.autoModel ? 'Codex 默认模型' : `Codex · ${selected.model}`) : selected.model
+  const model = usesAgent(selected.provider) ?
+    agentLabels[selected.provider] + ' · ' + (selected.model === agentBridge.autoModel ? '默认模型' : selected.model) : selected.model
   return { model, text: content.trim(), ...(cached ? { cached: true } : {}) }
+}
+
+export const loadInstructions='按手册选择正常活跃负载电流：MCU 全速运行、Flash 读取、WiFi 发射、单 ADC 转换。每个 id 从 modes 中选一个 mA 数值，优先典型值，没有时选给定上限。只输出 JSON 对象，键为 id，值为数字。不得合计。'
+export function selectPiCurrent(api,config,options,key) {
+  return askModel(api,config,loadInstructions,JSON.stringify({options}),key,500,'pi-current')
 }
 
 export async function explainResult(api, config, report, apiKey) {
@@ -212,4 +294,10 @@ export async function extractPartEvidence(api, config, instructions, input, apiK
   const { text } = await askModel(api, config, instructions, JSON.stringify(input), apiKey, 2000, 'part-model')
   try { return JSON.parse(text.replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi, '')) }
   catch { throw new Error('所选 AI 没有返回可校验的器件证据。') }
+}
+
+export async function testApiModel(api, config, apiKey) {
+  if (!usesApiKey(config.provider)) throw new Error('请选择 API 服务。')
+  const { text } = await askModel(api, config, 'Reply exactly PCB_AGENT_OK.', 'PCB_AGENT_OK', apiKey, 128)
+  if (text !== 'PCB_AGENT_OK') throw new Error('模型已响应，但测试文本未通过校验。')
 }

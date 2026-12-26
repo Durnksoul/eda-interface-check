@@ -9,6 +9,10 @@ const rating = '仅用于判档'
 const reference = '仅识别与提示'
 const pair = key => [scenarios.typical[key], scenarios.stress[key]].map(values => values.join(' Ω / ') + ' nH').join('，')
 export const profiles = [
+  profile(4, 'IS62WV51216EBLL-45TLI', 'ISSI', solver, '并行 SRAM · TSOP 44，连续读和 WE 写窗口。', '45 / 55 ns 速度级，写数据建立 28 ns，地址变化后输出保持 8 ns。', 'https://www.issi.com/WW/pdf/62-65WV51216EALL-BLL.pdf', ['IS65WV51216EBLL','IS62WV51216EALL','IS65WV51216EALL','SRAM']),
+  profile(4, 'AT27C256R-45PU', 'Microchip', solver, 'PDIP 28，5 V 并行 EPROM 连续读。', '45 / 70 ns 访问时间，输出保持 7 ns。', 'https://www.microchip.com/en-us/product/AT27C256R', ['AT27C256R-70PU','ROM']),
+  profile(4, 'W25Q128JVSIQ', 'Winbond', solver, '标准 SPI Fast Read 时序，仅单线读。', '时钟到输出 6 ns，输入建立/保持 1/2 ns。', 'https://www.winbond.com/hq/support/documentation/?pno=W25Q128JVSIQ', ['W25Q128JVSIM','SPI Flash']),
+  profile(4, 'IS42S16400J-7TLI', 'ISSI', solver, 'TSOP II 54，SDR SDRAM，CL3。', '5 / 6 / 7 ns 速度级，输入建立/保持 1.5/0.8 ns。', 'https://www.issi.com/ww/pdf/42-45s16400j.pdf', ['IS42S16400J','IS45S16400J','SDRAM']),
   profile(0, 'BDFN2C051V', 'BORN', solver, 'USB 供电覆铜到地支路。按焊盘与板内铜形定位。', '结电容 10 pF，估算 ESR / ESL 为 ' + pair('diode'), 'https://www.lcsc.com/product-detail/C152024.html', ['C152024']),
   profile(0, 'BSMD0805-100-6V', 'BHFUSE', solver, 'USB 供电回流的自恢复保险丝。按直流电阻和估算电感建模。', pair('feed'), 'https://www.lcsc.com/product-detail/C883112.html', ['C883112', '保险丝']),
   profile(1, '串联及分流电阻', '通用 R', solver, '双焊盘器件。按网表阻值计算串联或对参考网分流负载。', '串联封装电感假设 0.14 / 0.32 nH'),

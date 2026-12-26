@@ -94,3 +94,15 @@ Run `npm run build:models` to generate the site, expanded and compatibility feed
 投稿只包含结构化参数及公开的原厂链接。维护者审核原厂订购行、封装、引脚、电容单位、假设和求解器范围，再把模型加入 `reviewedPartModels`、更新目录版本并跑测试。原厂 PDF 保留为链接。 [目录代码](src/part-model-catalog.mjs) · [回归测试](test/part-model-workflow.test.mjs)
 
 Submissions contain structured parameters and public manufacturer URLs. A maintainer verifies ordering, package, pins, units, assumptions and solver coverage before adding a reviewed record, updating its catalog revision and running the tests. Manufacturer PDFs remain linked at their sources. [Catalog code](src/part-model-catalog.mjs)
+
+## v0.9.15 存储器时序 / Memory timing
+
+| 料号和接法 / Part and pins | 采用的时序 / Timing (ns) |
+| --- | --- |
+| [ISSI IS62/65WV51216EALL 或 EBLL](https://www.issi.com/WW/pdf/62-65WV51216EALL-BLL.pdf#page=7) · TSOP 44 | 45/55 ns，连续读 tAA 45/55，tOHA 8。写 tPWE 35/40，tSD 28，tHD 0。 |
+| [Microchip AT27C256R-45PU / -70PU](https://www.microchip.com/en-us/product/AT27C256R) · 28 PDIP | tACC 45/70，tOH 7。仅连续读，VCC 5 V。 |
+| [Winbond W25Q128JV](https://www.winbond.com/hq/support/documentation/?pno=W25Q128JVSIQ) · SIQ/SIM 等八脚映射 | 3.0–3.6 V 标准 Fast Read。tCLQV 6，tCLQX 1.5，tDVCH 1，tCHDX 2。普通 03h 另限 50 MHz。 |
+| [ISSI IS42/45S16400J](https://www.issi.com/ww/pdf/42-45s16400j.pdf#page=16) · TSOP II 54 | CL3，tCK 5/6/7，tAC 4.8/5.4/5.4，tOH 2.5/2.5/2.7，输入建立 1.5、保持 0.8。 |
+
+按已核对的主控至存储器焊盘最短铜路径估算时延。假设主控输出在 0 至 2 ns 内，建立 1 ns、保持 0.5 ns，每侧留 0.3 ns，均可修改。固定接地、上拉或缺失的必需信号未核实前，整组不判通过。未模拟电平兼容、负载全波形、刷新调度、读写总线换向及 Quad SPI。以上是时序约束模型，不是 IBIS。
+Timing budgets use verified endpoint propagation delays and adjustable controller assumptions. They do not validate voltage compatibility, refresh scheduling, turnaround, Quad SPI or full loaded waveforms.

@@ -3,39 +3,59 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AI 模型与 API</title>
+  <title>AI 模型设置</title>
   <link rel="stylesheet" href="/iframe/style.css">
+  <link rel="stylesheet" href="/iframe/ai-models.css">
   <script defer src="/iframe/ai-models.js"></script>
 </head>
-<body class="impedance hdmi">
-  <header class="toolbar"><h1>AI 模型与 API</h1></header>
+<body class="model-settings">
+  <header class="model-heading">
+    <div>
+      <h1>AI 模型设置</h1>
+      <p class="secondary">建议优先本地识别，仅在不确定时调用模型。检测不消耗模型额度，测试模型和联网评估会消耗用量。</p>
+      <p id="current-profile" class="secondary" aria-live="polite">正在读取当前配置</p>
+    </div>
+    <button id="local-only" type="button">切换到本地规则</button>
+  </header>
   <main>
-    <form id="model-form" class="impedance-card">
-      <fieldset id="model-fields">
-        <legend>识别与结果解读</legend>
-        <div class="field-grid">
-          <label>API 格式<select id="provider">
-            <option value="off">仅用板内规则</option>
-            <option value="codex">Codex（ChatGPT 账号）</option>
-            <optgroup label="联网 API">
-              <option value="openai">OpenAI 兼容（Chat Completions）</option>
-              <option value="responses">OpenAI Responses</option>
-              <option value="claude">Claude Messages</option>
-            </optgroup>
-          </select></label>
-          <label>API 基础地址<input id="base" type="url" autocomplete="off" spellcheck="false"></label>
-          <label>模型 ID<input id="model" type="text" list="models" autocomplete="off" spellcheck="false"><datalist id="models"></datalist></label>
-          <label id="api-key-field" hidden>API Key（用于读取列表）<input id="api-key" type="password" autocomplete="off" spellcheck="false"></label>
-        </div>
-        <p id="api-note" class="field-note">仿真由内置 PCB 求解器运行，所选 AI 可解读数值和结论。</p>
-        <div class="actions">
-          <button id="codex-connect" type="button" hidden>连接 Codex 账号</button>
-          <button id="list" type="button">读取模型列表</button>
-          <button class="primary" type="submit">保存选择</button>
-        </div>
-      </fieldset>
-    </form>
-    <p id="status" role="status" aria-live="polite"></p>
+    <div class="provider-layout">
+      <nav aria-label="AI 调用方式">
+        <button id="agent-mode" type="button" aria-pressed="true">本机 Agent 桥接</button>
+        <button id="api-mode" type="button" aria-pressed="false">API</button>
+      </nav>
+      <div>
+        <div id="catalog" class="card-grid" aria-label="供应商与 API 格式"></div>
+        <p id="bridge-state" class="secondary" role="status"></p>
+        <form id="model-form">
+          <h2 id="detail-title"></h2>
+          <p id="connection-status" class="secondary"></p>
+          <p id="cli-path" class="secondary" hidden></p>
+          <section id="install-guide">
+            <button id="install-bridge" type="button">保存内置助手安装器</button>
+            <p class="secondary">首次使用 · Windows x64，已含 Node.js。保存并运行安装器，确认后随当前用户登录启动。请自行安装并登录所选 Agent，允许扩展外部交互。API 和离线初筛无需安装。</p>
+          </section>
+          <fieldset>
+            <legend class="sr-only">模型设置</legend>
+            <div class="setting-fields">
+              <label id="base-field">API 基础地址<input id="base" type="url" autocomplete="off" spellcheck="false"></label>
+              <div class="model-picker">
+                <label>模型<select id="models" aria-describedby="model-tip"></select></label>
+                <label id="custom-field" hidden>自定义模型 ID<input id="model" type="text" autocomplete="off" spellcheck="false"></label>
+                <p id="model-tip" class="secondary" aria-live="polite"></p>
+              </div>
+              <label id="api-key-field">API Key（本次读取或测试）<input id="api-key" type="password" autocomplete="off" spellcheck="false"></label>
+            </div>
+            <div class="setting-actions form-actions">
+              <button id="save" class="primary" type="submit">保存并使用</button>
+              <button id="refresh" type="button">重新检测</button>
+              <button id="list" type="button">读取模型列表</button>
+              <button id="test" type="button">测试模型（消耗用量）</button>
+            </div>
+          </fieldset>
+        </form>
+        <p id="status" role="status" aria-live="polite"></p>
+      </div>
+    </div>
   </main>
 </body>
 </html>

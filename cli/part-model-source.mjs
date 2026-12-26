@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { mpnPattern, officialPdf, officialParts } from '../src/part-model-schema.mjs'
 
+import { extractLoad } from './pi-pdf.mjs'
 const command = promisify(execFile)
 const pdfLimit = 6 * 1024 * 1024
 const detail = (status, message) => Object.assign(new Error(message), { status })
@@ -103,11 +104,17 @@ export async function fetchPartEvidence(input, request = fetch, extract = extrac
   }
   if (url && !officialPdf(maker, url)) throw detail(400, '请输入该厂商受支持的官方 PDF 链接。')
   const slug = (maker === 'ti' ? mpn.replace(/\.b$/i, '') : mpn).toLowerCase().replace(/,[0-9]+$/, '')
+  const load=input.purpose==='pi-load'
   const guessed = [slug]
-  if (maker === 'ti' && /^[a-z0-9]{8,}[a-z]{4}$/.test(slug)) guessed.unshift(slug.slice(0, -4))
+  if (load && maker==='ti') {
+    const family=slug.match(/^([a-z]+[0-9]{2,6})(?:[a-z][a-z0-9]*)?$/)?.[1]
+    if (family && family!==slug) guessed.unshift(family)
+  }
+  if (!(load && guessed.length>1) && maker === 'ti' && /^[a-z0-9]{8,}[a-z]{4}$/.test(slug)) guessed.unshift(slug.slice(0, -4))
   if (!url && !Object.hasOwn(targets, maker)) throw detail(400, '此厂商需要填写原厂 PDF 地址。')
   const urls = url ? [officialPdf(maker, url)] : guessed.map(targets[maker]).filter(candidate => officialPdf(maker, candidate))
-  for (const candidate of urls) {
+  let mismatch
+  for (const candidate of new Set(urls)) {
     let pdf
     try { pdf = await downloadPdf(maker, candidate, request) }
     catch (error) {
@@ -115,9 +122,20 @@ export async function fetchPartEvidence(input, request = fetch, extract = extrac
       throw detail(502, '原厂 PDF 请求失败。')
     }
     if (!pdf) continue
+    if (load) {
+      const text=await extract(pdf.bytes)
+      try {
+        return {maker,mpn:mpn.toUpperCase(),url:pdf.url,...extractLoad(text,mpn)}
+      } catch (error) {
+        mismatch=error
+        if(text.toUpperCase().includes(mpn.toUpperCase())) throw error
+        continue
+      }
+    }
     const rows = evidenceRows(await extract(pdf.bytes), mpn)
     if (!rows.length) throw detail(422, '原厂 PDF 缺可读取的料号或参数表。')
     return { url: pdf.url, rows }
   }
+  if (mismatch) throw mismatch
   throw detail(404, '未找到原厂 PDF，请粘贴官方数据手册链接。')
 }

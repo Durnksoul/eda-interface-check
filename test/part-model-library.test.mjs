@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import test from 'node:test'
-import { createCodexBridge } from '../cli/codex-bridge.mjs'
+import { createAgentBridge } from '../cli/codex-bridge.mjs'
 import { lookupPartModel } from '../cli/part-model-lookup.mjs'
 import { applicablePartReference, completePartModel, partReference, readPartModels } from '../src/part-model-library.mjs'
 import { readCopperPath } from '../src/signal-route.mjs'
@@ -34,7 +34,7 @@ test('official model lookup requires the exact order code, package and an origin
 
 test('part lookup bridge needs neither a configured model nor a Codex login', async t => {
   const seen = []
-  const server = createCodexBridge({}, async value => { seen.push(value); return evidence })
+  const server = createAgentBridge({}, async value => { seen.push(value); return evidence })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => new Promise(resolve => server.close(resolve)))

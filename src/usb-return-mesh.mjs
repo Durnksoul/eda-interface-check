@@ -18,7 +18,7 @@ export async function readUsbMeshCopper(api, names, cache) {
 }
 
 // A scanline retains the holes in poured copper. Standalone fill paths are separate islands.
-function fillPolygon(grid, raster, paths) {
+export function fillPolygon(grid, raster, paths) {
   if (!paths.length) return
   const { x, y, pitch, wide, high } = grid
   const low = Math.max(0, Math.ceil((Math.min(...paths.map(p => p.bounds[1])) - y) / pitch))
@@ -50,12 +50,15 @@ function paint(grid, raster, a, b, radius, hit) {
   const bottom = Math.min(high - 1, Math.floor((Math.max(a[1], b[1]) + radius - y) / pitch))
   for (let j = top; j <= bottom; j++) {
     for (let i = left; i <= right; i++) {
-      if (hit(x + i * pitch, y + j * pitch)) raster[j * wide + i] = 1
+      if (hit(x + i * pitch, y + j * pitch)) {
+        if (raster.mark) raster.mark(j * wide + i)
+        else raster[j * wide + i] = 1
+      }
     }
   }
 }
 
-function paintStroke(grid, raster, a, b, width) {
+export function paintStroke(grid, raster, a, b, width) {
   const radius = width / 2, dx = b[0] - a[0], dy = b[1] - a[1]
   const lengthSquared = dx * dx + dy * dy
   paint(grid, raster, a, b, radius, (x, y) => {
@@ -64,7 +67,7 @@ function paintStroke(grid, raster, a, b, width) {
   })
 }
 
-function paintPad(grid, raster, pad) {
+export function paintPad(grid, raster, pad) {
   const [shape, values, width] = pad.defaultPadShapeAspect ?? []
   const [a, b] = (Array.isArray(values) ? values : [values, width]).map(value => value / 2)
   const point = pointOf(pad.center)
@@ -106,10 +109,12 @@ function makeGrid(points, resolutionMm) {
   return { x, y, wide, high, pitch, tile: Math.max(2, Math.round(2.6 / resolutionMm)), resolutionMm }
 }
 
-function makeSections(grid, raster, ground, layer, nodes, links) {
+export function makeSections(grid, raster, ground, layer, nodes, links) {
   const { wide, high, tile, resolutionMm } = grid
   const labels = new Int32Array(raster.length).fill(-1)
-  const tileX = i => Math.floor(i % wide / tile), tileY = i => Math.floor(Math.floor(i / wide) / tile)
+  const local = grid.local
+  const tileX = i => local ? local.x[i] : Math.floor(i % wide / tile)
+  const tileY = i => local ? local.y[i] : Math.floor(Math.floor(i / wide) / tile)
   const neighbors = i => [i % wide > 0 ? i - 1 : -1, i % wide < wide - 1 ? i + 1 : -1, i - wide, i + wide]
   const area = (resolutionMm / 1000) ** 2
   for (let i = 0; i < raster.length; i++) {
@@ -127,7 +132,7 @@ function makeSections(grid, raster, ground, layer, nodes, links) {
         queue.push(next)
       }
     }
-    nodes.push({ x, y, cap: area * overlap * layer.c })
+    nodes.push({ x, y, cap: area * overlap * layer.c, ...(local ? { size: local.size[i] } : {}) })
   }
   const faces = new Map()
   for (let i = 0; i < labels.length; i++) {
@@ -143,13 +148,13 @@ function makeSections(grid, raster, ground, layer, nodes, links) {
     }
   }
   for (const { a, b, count } of faces.values()) {
-    const squares = tile / count
+    const squares = (local ? (nodes[a].size+nodes[b].size)/2 : tile) / count
     links.push({ a, b, r: squares * layer.r, l: squares * layer.l, skin: squares })
   }
   return labels
 }
 
-function nearestLabel(grid, labels, point, radius) {
+export function nearestLabel(grid, labels, point, radius) {
   const { x, y, wide, high, pitch } = grid
   const c = Math.round((point[0] - x) / pitch), r = Math.round((point[1] - y) / pitch)
   const cells = Math.ceil(radius / pitch)

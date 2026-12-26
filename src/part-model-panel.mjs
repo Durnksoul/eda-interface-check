@@ -1,4 +1,7 @@
-import { categoryNames, profiles } from './model-profiles.mjs'
+import { readPcbSnapshot } from './pcb-board.mjs'
+import { discoverPower } from './pi-discovery.mjs'
+import { modelOptions, readPowerLibrary, savePowerRecords } from './part-model-store.mjs'
+import { categoryNames as baseCategories, profiles } from './model-profiles.mjs'
 import { inspectModelFile } from './model-file.mjs'
 import { builtinPartModels, expandedPartModels, expandedCatalogRevision } from './part-model-catalog.mjs'
 import { legacyEsdCatalog, esdModel } from './signal-components.mjs'
@@ -6,6 +9,8 @@ import { catalogDocument, maxCatalogBytes, modelAssumptions, officialParts, pars
 import { checkSubmission, communityRepo, communitySite, originLabel, readLibrary, recordSubmissionDraft,
   refreshModelCatalog, saveLocalModels, submissionDraft, submissionsForPanel } from './part-model-store.mjs'
 
+const categoryNames=[...baseCategories,'PI 负载']
+const powerCategory=baseCategories.length
 const get = id => document.getElementById(id)
 const tabs = [...document.querySelectorAll('button[data-tab]')]
 const checked = new Set()
@@ -13,6 +18,22 @@ let tab = 'builtin'
 let library = { local: [] }
 let busy = false
 let draft
+let gaps=[]
+async function findGaps() {
+  const {components}=await readPcbSnapshot(eda)
+  const {notes}=await discoverPower(eda,components,false)
+  const rows=notes.map((note,i)=>{
+    const [label,...why]=note.split(' · ')
+    return {origin:'gap',model:{id:'load:'+i,mpn:label,maker:'PI 负载',package:'待核对',category:powerCategory,reason:why.join(' · ')}}
+  })
+  for(const part of components) {
+    const name=part.manufacturerPart||part.partNumber||part.model||''
+    if(!/ESD|TVS|PESD/i.test([name,part.model].join(' ')) || esdModel(part) || modelOptions(part,undefined,library).length) continue
+    rows.push({origin:'gap',model:{id:'esd:'+part.ref,mpn:part.ref+' '+name,maker:'SI 保护器件',package:part.footprint||'待核对',category:0,
+      reason:'本机未匹配到保护模型。请在 SI 接口仿真中核对封装、引脚和通道，再决定是否联网补模。'}})
+  }
+  return rows
+}
 
 function makeLink(href, label) {
   const a = document.createElement('a')
@@ -73,12 +94,33 @@ function renderDetails(entry) {
   pane.replaceChildren()
   if (!entry) {
     const emptyLocal = tab === 'local' && !library.local.length
-    pane.append(node('h2', emptyLocal ? '本机还没有模型' : '没有匹配的器件'),
+    pane.append(node('h2', tab==='missing' ? '未列出匹配的缺项' : emptyLocal ? '本机还没有模型' : '没有匹配的器件'),
       node('p', emptyLocal ? '可以导入 JSON，或在初筛报告中保存补充模型。' : '试试其他料号、厂家或封装。'))
     if (emptyLocal) pane.append(makeButton('导入模型', () => get('model-import').click()))
     return
   }
   const { model, origin } = entry
+  if (origin === 'gap') {
+    pane.append(node('h2',model.mpn),node('p',model.reason),node('p','依据当前板网表和已缓存资料，仅列 PI 负载及疑似 ESD 缺项，未联网。'))
+    return
+  }
+  if (origin === 'pi') {
+    pane.append(node('div','本机库 / PI 负载 · 手册估算','view-label'),node('h2',model.mpn),
+      node('p',officialParts[model.maker].label+' · '+model.package+' · '+model.pins+' 脚'),
+      node('p','供电 '+model.supply+' 脚 · 地 '+model.ground+' 脚 · '+model.low+'–'+model.high+' V'),
+      node('p','订货表 p.'+model.orderPage+' · 引脚 p.'+model.pinPage))
+    model.modes.forEach((m,i)=>{
+      pane.append(node('p',m.mode+' · 典型 '+m.mA+' mA · 上限 '+m.maxMA+' mA · p.'+m.page),node('small',m.excerpt))
+      if(i===(model.index||0)) pane.append(node('strong',' 当前估算工况'))
+      else pane.append(makeButton('采用此工况',()=>act(async()=>{
+        const {category,id,...record}=model
+        await savePowerRecords(eda,[{...record,index:i}])
+        await refreshLocal()
+      })))
+    })
+    pane.append(makeLink(model.url,'打开原厂手册'),node('p','按厂家、订货号、封装和引脚校验复用。静态电流不包含外部负载。'))
+    return
+  }
   if (origin === 'profile') {
     pane.append(node('div', '正在查看  /  ' + categoryNames[model.category], 'view-label'),
       node('h2', model.mpn), node('p', model.maker, 'maker'), node('strong', model.status),
@@ -120,7 +162,7 @@ function renderDetails(entry) {
   pane.append(specs, table, node('p', legacy ? '沿用旧版初筛参数，封装电感为估算值。' : modelAssumptions(model), 'note-text'),
     makeLink(link, '查看资料 ↗'))
   appendDownload(pane, model, origin)
-  pane.append(node('p', '通道实际使用的模型见「高速信号初筛 → 器件模型」。', 'hint'))
+  pane.append(node('p', '通道实际使用的模型见「SI 信号完整性 → 接口仿真 → 器件模型」。', 'hint'))
 }
 
 function appendDownload(pane, model, origin) {
@@ -152,17 +194,17 @@ function showFileReader() {
   get('model-rows').replaceChildren(node('p', 'IBIS · 缓冲器与电容参数', 'hint'), node('p', 'Touchstone · 双端口损耗', 'hint'))
   get('result-count').textContent = '本机文件检查'
   get('model-detail').replaceChildren(node('h2', 'IBIS 与 S 参数'), node('p',
-    '读取 .ibs 的模型名称、类型与 C_comp，或计算 .s2p 频点的插损、回损。文件在本机读取。要将文件接入眼图，请在高速信号初筛中绑定通道端点。'), input, output)
+    '读取 .ibs 的模型名称、类型与 C_comp，或计算 .s2p 频点的插损、回损。文件在本机读取。要将文件接入眼图，请在SI 信号完整性 → 接口仿真中绑定通道端点。'), input, output)
 }
 
 function render() {
   const online = library.online?.models ?? expandedPartModels
-  const groups = { builtin: builtins, local: library.local,
+  const groups = { missing:gaps, builtin: builtins, local: library.local,
     online: online.map(model => ({ model, origin: library.online ? 'reviewed' : 'preview' })) }
   for (const button of tabs) {
     const key = button.dataset.tab
     button.setAttribute('aria-pressed', String(key === tab))
-    button.querySelector('span').textContent = key === 'online' && !library.online ? '未同步' : groups[key].length
+    button.querySelector('span').textContent = key==='missing' && tab!=='missing' ? '查本板' : key === 'online' && !library.online ? '未同步' : groups[key].length
   }
   get('online-state').textContent = library.online ? '已缓存 · ' + library.online.revision :
     '离线预览 · 随包目录 ' + expandedCatalogRevision + '，尚未连接在线库'
@@ -170,7 +212,7 @@ function render() {
   get('online-actions').hidden = tab !== 'online'
   const categories = get('categories')
   const modelCategory = model => model.category ?? (model.unit === 'nH' ? 2 : model.kind === 'series-nominal' ? 1 : 0)
-  const available = tab === 'builtin' ? categoryNames.map((_, key) => key) :
+  const available = tab === 'builtin' ? baseCategories.map((_, key) => key) :
     [...new Set(groups[tab].map(({ model }) => modelCategory(model)))].sort()
   if (category !== -1 && !available.includes(category)) category = -1
   categories.hidden = tab !== 'builtin' && available.length < 2
@@ -189,11 +231,11 @@ function render() {
   const entries = groups[tab].filter(({ model }) => category === -1 || modelCategory(model) === category)
   const visible = entries.filter(({ model }) => matches(model, officialParts[model.maker]?.label ?? model.maker))
   get('result-count').textContent = (categoryNames[category] ?? '全部条目') + ' · ' + visible.length + ' / ' + entries.length +
-    (tab === 'local' ? '    勾选可导出或投稿' : '')
+    (tab === 'local' ? '    PI 负载仅本机使用' : '')
   const list = get('model-rows')
   const rows = visible.map(({ model }) => {
     const row = node('div', '', 'part-row')
-    if (tab === 'local') {
+    if (tab === 'local' && model.category!==powerCategory) {
       const box = document.createElement('input')
       box.type = 'checkbox'
       box.value = model.id
@@ -201,6 +243,7 @@ function render() {
       box.addEventListener('change', () => toggle(model))
       row.append(box)
     }
+    if(tab==='local' && model.category===powerCategory) row.append(node('span','PI'))
     const maker = officialParts[model.maker]?.label ?? model.maker
     const open = makeButton('', () => show(model.id ?? model.mpn))
     open.append(node('strong', model.mpn), node('small', maker + ' · ' + model.package.split(' · ')[0]))
@@ -235,6 +278,15 @@ get('clear-selection').onclick = () => {
 
 async function refreshLocal() {
   library = await readLibrary(eda)
+  if(tab==='missing') {
+    gaps=[]
+    render()
+    get('model-status').textContent='正在核对当前 PCB…'
+    gaps=await findGaps()
+    get('model-status').textContent='仅核对 PI 负载和疑似 ESD 器件，未联网。未列出不代表模型齐全。'
+  }
+  const power=await readPowerLibrary(eda)
+  library.local.push(...power.map(m=>({origin:'pi',model:{...m,id:'pi:'+m.maker+':'+m.mpn,category:powerCategory}})))
   render()
   const submissions = await submissionsForPanel(eda, library.online)
   get('submission-panel').hidden = !submissions.length
@@ -278,6 +330,7 @@ function closeDraft() {
 }
 
 for (const button of tabs) button.addEventListener('click', () => {
+  if(busy) return
   closeDraft()
   get('model-search').value = ''
   category = -1

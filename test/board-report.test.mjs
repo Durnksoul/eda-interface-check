@@ -1,13 +1,113 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { analyzeBoard, assignBoardDepth, boardReportMarkdown, boardReportSummary, describeBoardDepth, describeBoardFinding, topBoardFinding } from '../src/board-report.mjs'
-import { chooseBoardDepth } from '../src/ai-models.mjs'
+import { boardCoverage, analyzeBoard, assignBoardDepth, boardReportMarkdown, boardReportSummary, describeBoardDepth, describeBoardFinding, topBoardFinding } from '../src/board-report.mjs'
+import { sameApiTarget, chooseBoardDepth } from '../src/ai-models.mjs'
 import { channelSection, lineParameters } from '../src/stackup-channel.mjs'
 import { readCopperGraph } from '../src/signal-route.mjs'
 import { readSignalLayout } from '../src/signal-layout.mjs'
 import { resolveSignalMode } from '../src/signal-modes.mjs'
 import { simulateSignal } from '../src/signal-channel.mjs'
 import { run } from '../cli/eda-tools.mjs'
+import { focusBoardFinding } from '../src/board-locate.mjs'
+import { boardPrototypeAdvice } from '../src/board-prototype-advice.mjs'
+
+const adviceRow = (net, assumption = '默认档', extra = {}) => ({
+  net, assumption, protocol: 'usb2', endpoints: [['U1', '1'], ['J1', '2']],
+  risk: 0, issues: [], missing: [], ...extra,
+})
+const adviceMode = (mode, decision, extra = {}) => ({ mode, decision, ...extra })
+
+test('prototype advice checks the representative mode and ignores higher failure in an all-mode comparison', () => {
+  const result = boardPrototypeAdvice({
+    nets: [adviceRow('DP'), adviceRow('DM')], issues: [],
+    channels: [{ protocol: 'usb2', nets: ['DP', 'DM'],
+      defaultModeId: 'full', modes: [adviceMode('高速档', 'fails', { modeId: 'high' }), adviceMode('默认档', 'works', { modeId: 'full' })] }],
+  })
+  assert.equal(result.state, 'ready')
+  assert.equal(result.blockers.length, 0)
+  assert.equal(result.pending.length, 0)
+})
+
+test('prototype advice counts a failing differential channel once and shows the cause', () => {
+  const result = boardPrototypeAdvice({
+    nets: [adviceRow('DP'), adviceRow('DM')], issues: [],
+    channels: [{ protocol: 'usb2', nets: ['DP', 'DM'], assumedDefault: true,
+      modes: [adviceMode('默认档', 'fails', { problems: ['端点速率不支持。'] })] }],
+  })
+  assert.equal(result.state, 'blocked')
+  assert.equal(result.blockers.length, 1)
+  assert.equal(result.blockers[0].reason, '端点速率不支持。')
+  assert.equal(result.blockers[0].where, undefined)
+})
+
+test('prototype advice stays pending with only a geometry scan or missing representative modes', () => {
+  const nets = [adviceRow('PWM', '假设边沿', { protocol: null })]
+  assert.equal(boardPrototypeAdvice({ nets, channels: [], issues: [] }).state, 'review')
+  const result = boardPrototypeAdvice({
+    nets: [adviceRow('DP'), adviceRow('DM')], issues: [],
+    channels: [{ protocol: 'usb2', nets: ['DP', 'DM'], modes: [adviceMode('较高档', 'works')] }],
+  })
+  assert.equal(result.state, 'review')
+  assert.match(result.pending[0].reason, /默认工作档位/)
+})
+
+test('prototype advice groups uncovered memory lines and retains precise locations for independent findings', () => {
+  const where = { layer: 'TOP', pointMm: [4, 3] }
+  const result = boardPrototypeAdvice({
+    nets: [adviceRow('ADDR0'), adviceRow('ADDR1'), adviceRow('CLK', '默认档', {
+      risk: 80, issues: [{ kind: 'via', score: 80, where, nearestGroundMm: 6 }],
+    })],
+    issues: [],
+    memoryBuses: [{ id: 'mem', host: 'U1', ref: 'U2', nets: ['ADDR0', 'ADDR1'] }],
+    channels: [{ protocol: 'usb2', nets: ['CLK'], assumedDefault: true, modes: [adviceMode('默认档', 'works')] }],
+  })
+  assert.equal(result.state, 'review')
+  assert.deepEqual(result.pending.map(item => [item.name, item.where]), [['U1 / U2', undefined], ['CLK', where]])
+})
+
+test('prototype advice shows a missing device even when a channel yielded a provisional result', () => {
+  const result = boardPrototypeAdvice({
+    nets: [adviceRow('RX')], issues: [],
+    channels: [{ protocol: 'usb2', nets: ['RX'], assumedDefault: true,
+      modes: [adviceMode('默认档', 'conditional', { missingParts: [{ ref: 'D3', partNumber: 'ESD123' }] })] }],
+  })
+  assert.equal(result.state, 'review')
+  assert.match(result.pending[0].reason, /D3.*ESD123/)
+})
+
+test('board findings select the source and zoom to a local rectangle in PCB units before hiding the report', async () => {
+  const calls = []
+  const api = {
+    dmt_Pcb: { getCurrentPcbInfo: async () => ({ uuid: 'board', parentProjectUuid: 'project' }) },
+    dmt_EditorControl: {
+      openDocument: async uuid => { calls.push(['open', uuid]); return 'tab' },
+      zoomToRegion: async (...args) => { calls.push(['zoom', ...args]); return true },
+    },
+    pcb_SelectControl: { doSelectPrimitives: async ids => { calls.push(['select', ids]); return true } },
+    sys_IFrame: { hideIFrame: async id => { calls.push(['hide', id]); return true } },
+  }
+  const info = { id: 'board', projectId: 'project' }
+  assert.equal(await focusBoardFinding(api, { pointMm: [2.54, -5.08], primitiveIds: ['line'] }, info), true)
+  assert.deepEqual(calls.map(call => call[0]), ['open', 'select', 'zoom', 'hide'])
+  const [, l, r, t, b, tab] = calls[2]
+  assert.equal(tab, 'tab')
+  assert.ok(Math.abs((l + r) / 2 - 100) < 1e-9)
+  assert.ok(Math.abs((t + b) / 2 + 200) < 1e-9)
+  assert.ok(Math.abs((r - l) * 0.0254 - 4) < 1e-9)
+  await assert.rejects(focusBoardFinding(api, { pointMm: [0, 0] }, { ...info, id: 'another' }), /已切换/)
+  assert.equal(calls.length, 4)
+})
+
+test('a coordinate-only finding can use exact-center zoom when region zoom is unsupported', async () => {
+  const coordinate = []
+  const api = {
+    dmt_Pcb: { getCurrentPcbInfo: async () => ({ uuid: 'board' }) },
+    dmt_EditorControl: { zoomToRegion: async () => false,
+      zoomTo: async (...args) => { coordinate.push(...args); return { left: -40, right: 40, top: -10, bottom: 10 } } },
+  }
+  assert.equal(await focusBoardFinding(api, { pointMm: [0, 0], primitiveIds: [] }, { id: 'board' }), false)
+  assert.deepEqual(coordinate, [0, 0, 200, undefined])
+})
 
 const copper = layerId => ({ kind: 'copper', layerId, thickness: 0.035 })
 const dielectric = (thickness = 0.25) => ({ kind: 'dielectric', thickness, permittivity: 4 })
@@ -82,6 +182,11 @@ test('whole board lists low speed, keeps supply separate, localizes coupling and
   const solved = result.channels.find(item => item.nets.includes('DATA')).modes[0]
   assert.ok(Number.isFinite(solved.lossDb))
   assert.equal(solved.decision, 'unknown')
+  assert.equal(solved.status, 'PARTIAL')
+  assert.ok(solved.reasonCodes.includes('MISSING_OPERATING_POINT'))
+  assert.ok(Number.isFinite(solved.delayPs))
+  assert.deepEqual(result.coverage, boardReportSummary(result).coverage)
+  assert.match(boardReportMarkdown(result), /路径时延约/)
   assert.equal(boardReportSummary(result).counts.signals, 4)
   assert.match(boardReportMarkdown(result), /优化情景[\s\S]+LED_EN|LED_EN[\s\S]+优化情景/)
   const cli = await run(api, { operation: 'board-report', boardId: board.uuid, maxChannels: 0, summaryOnly: true })
@@ -163,3 +268,76 @@ test('AI depth choices cannot hide critical jobs or add unknown IDs', async () =
   await assert.rejects(chooseBoardDepth(api, config, input, 'key'), /没有返回有效/)
 })
 
+
+test('temporary API key is scoped to the exact provider and base', () => {
+  const target = { provider: 'openai', base: 'https://api.openai.com/v1' }
+  assert.equal(sameApiTarget(target, { ...target }), true)
+  for (const other of [undefined, { ...target, provider: 'responses' }, { ...target, base: 'https://other.invalid' },
+    { provider: 'codex' }]) assert.equal(sameApiTarget(target, other), false)
+})
+
+test('board coverage counts nets once and does not count failed reads as measurements', () => {
+  const report = { nets: ['DP', 'DM', 'CLK', 'IO'], channels: [
+    { nets: ['DP', 'DM'], modes: [{ status: 'PASS', lossDb: 0 }, { status: 'FAIL', lossDb: 3 }] },
+    { nets: ['CLK'], modes: [{ status: 'INSUFFICIENT' }] },
+  ] }
+  assert.deepEqual(boardCoverage(report), { total: 4, measured: 2, percent: 50, attemptedOnly: 1, screenOnly: 1,
+    counts: { PASS: 1, CONDITIONAL: 0, FAIL: 1, PARTIAL: 0, INSUFFICIENT: 1 } })
+  assert.equal(boardCoverage({ nets: [], channels: [] }).percent, null)
+})
+
+test('unidentified low risk net prevents a blanket pass, modes use IDs not translated text', () => {
+  const report = { nets: [adviceRow('DP'), adviceRow('AUX', null, { protocol: null })], issues: [],
+    channels: [{ nets: ['DP'], defaultModeId: 'full', modes: [{ modeId: 'full', mode: 'FS', decision: 'works' }] }] }
+  assert.equal(boardPrototypeAdvice(report).state, 'review')
+  report.nets.pop()
+  assert.equal(boardPrototypeAdvice(report).state, 'ready')
+})
+
+test('CLI and board use the same endpoint path and response for a generic inner trace', async () => {
+  const api = fixture()
+  const report = await analyzeBoard(api, { maxChannels: 4 })
+  const mode = report.channels.find(channel => channel.nets.includes('DATA')).modes[0]
+  const single = await run(api, { boardId: board.uuid, operation: 'analyze-signal', selection: ['generic', 'DATA', null, 'data'] })
+  assert.equal(mode.delayPs, single.delayPs)
+  assert.equal(mode.lossDb, single.frequencyResponse.insertionLossDb)
+  assert.equal(mode.verdict, single.verdict)
+  assert.equal(mode.status, single.status)
+  assert.deepEqual(mode.reasonCodes, single.reasonCodes)
+})
+
+test('invalid primitive retains the original failure in the board and in Markdown', async () => {
+  const api = fixture()
+  const lines = await api.pcb_PrimitiveLine.getAll()
+  api.pcb_PrimitiveLine.getAll = async () => [...lines, {
+    getState_Net: () => 'DATA', getState_PrimitiveId: () => { throw new Error('sample geometry failure') },
+  }]
+  const report = await analyzeBoard(api, { maxChannels: 0 })
+  assert.match(report.nets.find(row => row.net === 'DATA').missing.join(' '), /sample geometry failure/)
+  assert.match(boardReportMarkdown(report), /sample geometry failure/)
+})
+
+test('a matching display label without a stable mode ID is not evidence of a pass', () => {
+  const report = { nets: [adviceRow('A')], issues: [],
+    channels: [{ nets: ['A'], modes: [adviceMode('默认档', 'works')] }] }
+  assert.equal(boardPrototypeAdvice(report).state, 'review')
+})
+
+test('board and CLI time the same flash bus including all four paths',async()=>{
+  const api=fixture()
+  const map={DATA:'2',SPI_CLK:'6',RX:'5',LED_EN:'1'}
+  const pinInfoMap=Object.fromEntries(Object.entries(map).map(([net,number])=>[number,{number,net}]))
+  const part=(Designator,model)=>({props:{Designator,'Manufacturer Part':model},pinInfoMap})
+  api.pcb_Net.getNetlist=async()=>JSON.stringify({components:{U1:part('U1','STM32F407ZGT6'),U2:part('U2','W25Q128JVSIQ')}})
+  const read=api.pcb_Net.getAllPrimitivesByNet
+  api.pcb_Net.getAllPrimitivesByNet=async net=>(await read(net)).map(p=>({...p,num:map[net]}))
+  const cli=await run(api,{operation:'analyze-memory',boardId:board.uuid,group:'spiflash:U1:U2'})
+  assert.equal(cli.timing.measured,4)
+  const report=await analyzeBoard(api,{maxChannels:1})
+  assert.equal(report.channels.length,1)
+  assert.equal(report.timings[0].maxMHz,cli.timing.maxMHz)
+  assert.ok(report.timings[0].modes.length>0)
+  assert.match(boardReportMarkdown(report),/总线时序/)
+  assert.ok(report.optimizations.length)
+  assert.ok(report.nets.find(n=>n.net==='DATA').concurrentNext.afterPercent < report.nets.find(n=>n.net==='DATA').concurrentNext.percent)
+})

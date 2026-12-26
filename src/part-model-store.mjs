@@ -1,5 +1,5 @@
 import { builtinPartModels, legacySavedModels } from './part-model-catalog.mjs'
-import { catalogDocument, matchPartModel, maxCatalogBytes, parseModelCatalog, validatePartModel } from './part-model-schema.mjs'
+import { officialPdf, mpnPattern, catalogDocument, matchPartModel, maxCatalogBytes, parseModelCatalog, validatePartModel } from './part-model-schema.mjs'
 
 export const communityRepo = 'Durnksoul/eda-interface-check'
 const storageKey = 'signal-simulation.model-library.v2.'
@@ -183,5 +183,32 @@ export async function submissionsForPanel(api, online) {
       total > 0 && accepted === total ? '已收录' : item.state === 'closed' ? 'Issue 已关闭 · 目录中收录 ' + accepted + '/' + total :
       accepted ? '部分收录 ' + accepted + '/' + total + ' · 其余待审核' : '待审核'
     return { ...item, status }
+  })
+}
+
+export function validPowerRecord(m) {
+  return !!m && mpnPattern.test(m.mpn||'') && !!officialPdf(m.maker,m.url) &&
+    /^[A-Z0-9-]{2,24}$/.test(m.package||'') && Number.isInteger(m.pins) && m.pins>=2 && m.pins<=999 &&
+    m.supply!==m.ground && [m.supply,m.ground].every(k=>/^[A-Z]?\d{1,3}$/.test(k) && (!/^\d/.test(k)||(+k>=1 && +k<=m.pins))) &&
+    Number.isFinite(m.low) && m.low>0 && Number.isFinite(m.high) && m.high>=m.low &&
+    [m.orderPage,m.pinPage].every(p=>Number.isInteger(p)&&p>0&&p<=60) &&
+    Array.isArray(m.modes) && m.modes.length>0 && m.modes.length<=6 && m.modes.every(t=>
+      Number.isFinite(t.mA)&&t.mA>0&&Number.isFinite(t.maxMA)&&t.maxMA>=t.mA&&t.maxMA<=100000&&
+      Number.isInteger(t.page)&&t.page>0&&t.page<=60&&typeof t.mode==='string'&&t.mode.length<=200&&
+      typeof t.excerpt==='string'&&t.excerpt.length<=150) && Number.isInteger(m.index??0) && !!m.modes[m.index??0]
+}
+export async function readPowerLibrary(api) {
+  const rows=await readSetting(api,storageKey+'power-v1')
+  return Array.isArray(rows)?rows.filter(validPowerRecord):[]
+}
+export function savePowerRecords(api,models) {
+  if(!models.every(validPowerRecord)) throw Error('负载记录校验失败。')
+  return change(api,'power-v1',raw=>{
+    const key=m=>m.maker+':'+m.mpn
+    const map=new Map((Array.isArray(raw)?raw:[]).filter(validPowerRecord).map(m=>[key(m),m]))
+    for(const m of models) map.set(key(m),m)
+    const next=[...map.values()]
+    if(JSON.stringify(next).length>400000) throw Error('本机负载库已满。')
+    return next
   })
 }

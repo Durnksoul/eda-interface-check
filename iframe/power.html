@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>PI 电源完整性</title>
+<link rel="stylesheet" href="/iframe/board-report.css">
+<link rel="stylesheet" href="/iframe/power.css">
+<script defer src="/iframe/power.js"></script><link rel="stylesheet" href="/iframe/workbench.css"></head>
+<body><main>
+<header><div><h1>PI 电源完整性 <span class="version-badge">v1.0 公测</span></h1><p id="board">本机计算 · PCB 只读</p></div>
+<div class="exports"><button id="reload">重新读取 PCB</button></div></header><nav class="work-tabs" aria-label="分析视图"><button type="button" data-tab="board">整板分析</button><button type="button" data-tab="dc">直流压降</button><button type="button" data-tab="pdn">PDN 阻抗</button><button type="button" data-tab="risk">风险定位</button><button type="button" data-tab="report">仿真报告</button></nav>
+<div data-view="board">
+<fieldset id="group" disabled>
+<h2>整板 PI 评估 · <span id="count"></span></h2>
+<details class="work-advanced"><summary>高级设置与负载场景</summary><p>扫描全板电源候选。下方每次成功分析会自动加入场景，同一供电路径取最新值。仅保留同时工作的负载，重新读取会清空场景。</p>
+<label class="toggle"><input type="checkbox" id="autoLoads" checked> 根据料号与手册自动估算负载 · 手动场景优先</label>
+<p>先匹配内置和本机库。联网查册仅向原厂请求缺失料号的 PDF，核对后保存至「仿真模型库 → 本机库」。需新版助手和 pdftotext。手册电流不含外部负载。</p>
+<div id="cases"></div></details>
+<div class="exports"><button class="primary" id="scan">一键分析整板</button><button id="lookup">联网查册并初筛</button><button id="ai">联网查册与 AI 评估</button><button id="archive" disabled>导出整板 JSON</button><span id="provider"></span></div>
+<input id="token" hidden type="password" autocomplete="off" placeholder="本次 API Key · 使用后清空">
+<p>联网按钮会向当前模型发送匿名电源编号、布线统计与计算摘要，自动估算另发匹配料号和手册工况，消耗模型额度。未设置负载的网络只评估布线。线宽载流参考采用 IPC-2221 经验式，非实际温升。</p>
+<p>一键分析使用本机数据。要添加负载，请到「直流压降」选择端点并计算。</p><div id="overall"></div></fieldset></div><div data-view="dc pdn" hidden>
+<form id="form"><fieldset id="controls" disabled>
+<h2 id="pi-title">直流压降</h2><p>选择同一电源网上的供电点和用电点。地回流请选对应器件的地脚。</p>
+<div class="grid">
+<label>电源网络<select id="rail" required></select></label>
+<label>电源输出焊盘<select id="source" required></select></label>
+<label>负载输入焊盘<select id="load" required></select></label>
+<label>回流网络<select id="ground"></select></label>
+<label>电源地脚<select id="gs"></select></label>
+<label>负载地脚<select id="gl"></select></label></div>
+<div class="grid">
+<label>供电电压 V<input id="voltage" type="number" step="any" required placeholder="填写实际电压"></label>
+<label>负载电流 A<input id="current" type="number" step="any" required placeholder="填写工作电流"></label>
+<label>允许压降 %<input id="percent" type="number" step="any" value="3" required></label></div>
+<details><summary>高级设置 · 网格与铜参数</summary><div class="grid">
+<label>网格间距 mm<input id="pitch" type="number" value="0.05" step="any" required></label>
+<label>铜温 ℃<input id="temperature" type="number" value="20" step="any" required></label>
+<label>孔铜厚度 μm<input id="plating" type="number" value="25" step="any" required></label></div></details>
+<input type="checkbox" id="ac" hidden>
+<div id="params" hidden><p>用全部压降预算除以阶跃电流作为目标。电感和单颗电容寄生值是可调假设。</p>
+<div class="grid four"><label>阶跃电流 A<input id="step" type="number" step="any"></label>
+<label>回路电感 nH<input id="loop" type="number" step="any" value="5"></label>
+<label>单颗 ESR mΩ<input id="esr" type="number" step="any" value="10"></label>
+<label>单颗 ESL nH<input id="esl" type="number" step="any" value="1"></label></div></div>
+<button class="primary" id="solve">计算直流压降</button>
+</fieldset></form></div><p role="status" id="status"></p>
+<div data-view="dc pdn report" hidden><div id="results"></div></div>
+<div data-view="risk" hidden><div id="pi-risks"></div></div>
+<div data-view="report" hidden><div class="work-actions"><button id="save" disabled>导出单路 JSON</button><button id="board-export" disabled>导出整板 JSON</button></div><div id="pi-summary"></div></div>
+</main></body></html>

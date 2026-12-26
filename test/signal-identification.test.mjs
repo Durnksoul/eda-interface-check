@@ -130,6 +130,7 @@ test('manual entry remains usable without routes or a model', async () => {
 
 test('selected remote formats send recognition to their own endpoints', async () => {
   const variants = [
+    ['deepseek', '/chat/completions', { choices: [{ message: { content: '{"signals":[]}' } }] }],
     ['openai', '/chat/completions', { choices: [{ message: { content: '{"signals":[]}' } }] }],
     ['responses', '/responses', { output_text: '{"signals":[]}' }],
     ['claude', '/messages', { content: [{ type: 'text', text: '{"signals":[]}' }] }],
@@ -157,12 +158,13 @@ test('the extension uses the selected Codex login bridge and verifies the return
   let invoked = false
   api.sys_ClientUrl = { request: async (url, method, body, { headers }) => {
     invoked = true
-    assert.equal(url, 'http://127.0.0.1:33784/v1/pcb')
+    assert.equal(url, 'http://127.0.0.1:33784/v1/agent/pcb')
     assert.equal(method, 'POST')
     assert.equal(headers['X-PCB-Codex'], '1')
     assert.equal(headers.Authorization, undefined)
     const request = JSON.parse(body)
     assert.equal(request.task, 'identify')
+    assert.equal(request.agent, 'codex')
     assert.equal(request.model, 'auto')
     const rows = JSON.parse(request.input).nets
     const p = rows.find(row => row[1] === 'USB2_HOST1_DP')[0]
@@ -173,7 +175,7 @@ test('the extension uses the selected Codex login bridge and verifies the return
   } }
   const result = await identifySignals(api, inventory, { provider: 'codex', base: 'https://other.invalid' }, '')
   assert.ok(invoked)
-  assert.equal(result.model, 'Codex 默认模型')
+  assert.equal(result.model, 'OpenAI Codex · 默认模型')
   assert.equal(result.cached, true)
   assert.equal(result.skipped, 1)
   assert.deepEqual(result.candidates.map(item => item.nets), [['USB2_HOST1_DP', 'USB2_HOST1_DM']])

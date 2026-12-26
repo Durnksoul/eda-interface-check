@@ -23,7 +23,7 @@ export async function readBoardRouting(api) {
   for (const [items, kind] of [[lines, 'line'], [arcs, 'arc'], [vias, 'via']]) for (const item of items) {
     const net = item.getState_Net()
     if (!net) { unnamed++; continue }
-    if (!byNet.has(net)) byNet.set(net, { segments: [], vias: [], unavailable: 0 })
+    if (!byNet.has(net)) byNet.set(net, { segments: [], vias: [], unavailable: 0, readErrors: new Set() })
     const group = byNet.get(net)
     try {
       const id = item.getState_PrimitiveId()
@@ -43,11 +43,14 @@ export async function readBoardRouting(api) {
       })
       for (const piece of pieces) {
         const length = mag(sub(piece.b, piece.a)) * MIL
-        if (!(length > 0)) { group.unavailable++; continue }
+        if (!(length > 0)) { group.unavailable++; group.readErrors.add('线段长度无效'); continue }
         group.segments.push({ id, net, layer, width: width * MIL, length,
           a: piece.a.map(value => value * MIL), b: piece.b.map(value => value * MIL) })
       }
-    } catch { group.unavailable++ }
+    } catch (error) {
+      group.unavailable++
+      group.readErrors.add(kind + ' · ' + String(error?.message ?? error))
+    }
   }
   return { byNet, unnamed }
 }
@@ -68,7 +71,7 @@ function assumptions(net, candidate, getMode) {
   const mode = candidate && getMode(candidate)
   if (mode) {
     const edgePs = mode.edgePs?.[0] ?? (mode.rateMHz ? Math.min(500, 300000 / mode.rateMHz) : 500)
-    const target = candidate.nets.length === 1 ? mode.targetOhms : null
+    const target = candidate.nets.length === 1 && mode.id !== 'edge' ? mode.targetOhms : null
     return { edgePs, from: mode.label, target }
   }
   if (/(?:^|[_-])(?:I2C|SCL|SDA)(?:$|\d|[_-])/i.test(net)) return { edgePs: 1000, from: 'I²C，假设 1 ns 边沿' }
@@ -105,6 +108,43 @@ function measureLine(segment, section, planeLayers) {
     at: worstAt ?? at, reference, opening, referenceAvailable, stepMm: segment.length / count }
 }
 
+// Geometry-only sweeps. Do not treat a local improvement as a routed solution.
+export function clearanceSweep(start, height, evaluate, limit) {
+  const history = [0, 0.25, 0.5, 1, 1.5, 2, 3, 4].map(k => {
+    const gap = start + k * height
+    return { gap, value: evaluate(gap) }
+  })
+  const target = Math.min(limit, history[0].value * 0.75)
+  const best = history.slice(1).find(row => row.value <= target) ?? history.at(-1)
+  return { spacingMm: best.gap, before: history[0].value, after: best.value, history, target, reached: best.value <= target }
+}
+
+// Check the local copper corridor, not just the Euclidean distance to a via.
+// This cannot establish global DC connectivity or barrel/plane thermal relief.
+export function inspectStitch(point, refs, grounds, layers) {
+  const ranked = []
+  let nearest = null
+  for (const p of grounds) {
+    const distance = mag(sub(point,p))
+    if (nearest == null || distance < nearest) nearest = distance
+    if (distance <= 5) ranked.push({p, distance})
+  }
+  ranked.sort((a,b)=>a.distance-b.distance)
+  const candidates = ranked.slice(0,16)
+  for (const {p,distance} of candidates) {
+    const count = Math.max(3,Math.ceil(distance/0.15))
+    const samples = []
+    for (let i=1; i<count; i++) {
+      const at = along({a:point,b:p},i/count).map(v=>v/MIL)
+      samples.push(refs.map(id=>planeAt(layers.get(id) ?? [],at)))
+    }
+    const ground = samples[0][0]
+    if (refs.length && ground === 'GND' && samples.every(row=>row.every(net=>net===ground)))
+      return { nearest, distance, ground, pointMm:p, samples:count-1 }
+  }
+  return { nearest, distance:null }
+}
+
 function widthSuggestion(width, section, target, factor = 1) {
   const options = []
   for (let i = -10; i <= 10; i++) {
@@ -112,7 +152,8 @@ function widthSuggestion(width, section, target, factor = 1) {
     const ohms = (lineParameters(next, section)?.ohms ?? NaN) * factor
     if (Number.isFinite(ohms)) options.push({ next, ohms, error: Math.abs(ohms - target) })
   }
-  return options.sort((a, b) => a.error - b.error)[0]
+  const best = options.reduce((a,b) => !a || b.error < a.error ? b : a, null)
+  return best && { ...best, history: options }
 }
 
 function inspectNet(net, group, { candidate, getMode, sections, planeLayers, groundVias, stackup, pins }) {
@@ -126,7 +167,7 @@ function inspectNet(net, group, { candidate, getMode, sections, planeLayers, gro
   const layers = [...new Set(group.segments.map(item => item.layer))]
   const item = { net, protocol: candidate?.protocol ?? null, endpoints: pins, layers, lengthMm: 0,
     vias: group.vias.length, branchNodes, delayPs: 0, uncoveredMm: 0, impedanceMin: null, impedanceMax: null, risk: 0, issueCount: 0,
-    issues: [], assumption: setup.from, edgePs: setup.edgePs, missing: [], calculations: [] }
+    issues: [], stitches: [], assumption: setup.from, edgePs: setup.edgePs, missing: [], calculations: [] }
   for (const segment of group.segments) {
     const section = sections.get(segment.layer)
     item.lengthMm += segment.length
@@ -144,7 +185,7 @@ function inspectNet(net, group, { candidate, getMode, sections, planeLayers, gro
           where: loc(segment, 0.5), ohms: params.ohms, targetOhms: setup.target, lengthMm: segment.length,
           ...(next && next.error < Math.abs(params.ohms - setup.target) ? { suggestion: {
             action: '在线宽和净距允许时调整该段线宽', basis: '同一截面模型，目标 ' + setup.target + ' Ω',
-            unit: 'Ω', before: params.ohms, after: next.ohms, widthMm: next.next,
+            unit: 'Ω', before: params.ohms, after: next.ohms, widthMm: next.next, history: next.history, target: setup.target, reached: next.error <= setup.target * 0.15,
           } } : {}),
         })
       }
@@ -161,7 +202,7 @@ function inspectNet(net, group, { candidate, getMode, sections, planeLayers, gro
         basis: '本段按采样点核对参考铜，回流开口的实际边界与完整回路仍需核查。' } })
     }
   }
-  if (group.unavailable) item.missing.push(group.unavailable + ' 个图元没有有效几何。')
+  if (group.unavailable) item.missing.push(group.unavailable + ' 个图元没有有效几何。', ...(group.readErrors ?? []))
   if (!group.segments.length) item.missing.push('未读到可求解的走线几何。')
   for (const via of group.vias) {
     const connectedLayers = [...new Set(group.segments.filter(line => {
@@ -171,15 +212,20 @@ function inspectNet(net, group, { candidate, getMode, sections, planeLayers, gro
     }).map(line => line.layer))]
     if (connectedLayers.length < 2) continue
     const refs = [...new Set(connectedLayers.flatMap(layer => sectionReferences(sections.get(layer) ?? {})))]
-    if (refs.length === 1) continue
-    const nearest = groundVias.reduce((best, point) => Math.min(best, mag(sub(via.pointMm, point))), Infinity)
-    if (nearest <= 1) continue
-    const depth = copperLayerSpan(stackup, connectedLayers[0], connectedLayers.at(-1))
-    addIssue(item, { kind: 'via', score: nearest > 3 ? 73 : 48, where: { layers: connectedLayers, pointMm: via.pointMm,
-      primitiveIds: [via.id].filter(Boolean) }, nearestGroundMm: Number.isFinite(nearest) ? nearest : null,
-      suggestion: { action: '核对两参考面之间的地过孔，必要时移近到换层点',
-        basis: '几何情景，比较换层点到贯通地过孔的平面距离' + (depth ? '，有效跨层约 ' + depth.toFixed(2) + ' mm' : ''),
-        unit: 'mm', before: Number.isFinite(nearest) ? nearest : null, after: 1 } })
+    if (refs.length === 1 && connectedLayers.every(layer=>sectionReferences(sections.get(layer) ?? {}).length)) continue
+    const stitch = inspectStitch(via.pointMm, refs, groundVias, planeLayers)
+    const nearest = stitch.distance
+    const spans = connectedLayers.flatMap((layer,i) => connectedLayers.slice(i+1).map(other => copperLayerSpan(stackup,layer,other)))
+    const depth = spans.every(Number.isFinite) ? Math.max(...spans) : null
+    item.stitches.push({ via: via.id, refs, ...stitch })
+    if (nearest != null && nearest <= 1) continue
+    const history = depth && nearest != null ? [1,0.8,0.6,0.5].map(distance => ({distance, area: depth * distance})) : []
+    addIssue(item, { kind: 'via', score: nearest == null || nearest > 3 ? 73 : 48, where: { layers: connectedLayers, pointMm: via.pointMm,
+      primitiveIds: [via.id].filter(Boolean) }, nearestGroundMm: nearest, stitch,
+      suggestion: history.length ? { action: '将回流孔靠近换层点，候选中心距 0.5 mm',
+        basis: '按跨层厚度乘孔距估算局部回路面积，需核对孔径、避空、地铜和 DRC',
+        unit: 'mm²', before: depth*nearest, after: history.at(-1).area, history } :
+        { action:'核对换层位置能否增加同地回流孔', basis:'5 mm 内最多抽查 16 个候选，未核实跨层地铜或厚度。' } })
   }
   item.missing = [...new Set(item.missing)]
   if (item.missing.length || item.uncoveredMm > 0) item.risk = Math.max(item.risk, 28)
@@ -238,7 +284,7 @@ function comparePairImpedance(first, second, a, b, match, section, parameters, t
       differential: true, neighbor: other.net, ohms, targetOhms: target, lengthMm: match.overlap,
       ...(next && next.error < Math.abs(ohms - target) ? { suggestion: {
         action: '在线距和净距允许时调整两侧线宽，保持边缘间距', basis: '同一差分截面模型，目标 ' + target + ' Ω',
-        unit: 'Ω', before: ohms, after: next.ohms, widthMm: next.next,
+        unit: 'Ω', before: ohms, after: next.ohms, widthMm: next.next, history: next.history, target, reached: next.error <= target * 0.15,
       } } : {}),
     })
   }
@@ -287,9 +333,6 @@ async function pairRisks(segments, byNet, neighbors, targets, sections, planeLay
       const er = Math.max(za?.er || 4, zb?.er || 4)
       const before = scoreCoupling(spacing, match.overlap, height, edgePs, er)
       if (before < 8 && !intendedPair) continue
-      const newGap = Math.max(0, match.gap) + height
-      const next = sameLayer ? newGap : Math.hypot(newGap, band.depth)
-      const after = scoreCoupling(next, match.overlap, height, edgePs, er)
       const width = (a.width + b.width) / 2
       const parameters = sameLayer && match.alignment >= 0.999 && match.gap >= 0 &&
         Math.abs(a.width - b.width) < 0.2 * width && lineParameters(width, za)
@@ -303,10 +346,11 @@ async function pairRisks(segments, byNet, neighbors, targets, sections, planeLay
         continue
       }
       const nextPercent = modeled ? nearEndPercent(za, parameters, spacing, match.overlap, edgePs) : null
-      const suggestion = { action: '拉开这两条线的平面间距，或缩短其平行段', unit: modeled ? '% 近端耦合' : '风险指数',
-        basis: '保持平行长度、参考条件和边沿，按相同几何模型复算',
-        before: nextPercent ?? before, after: modeled ? nearEndPercent(za, parameters, newGap, match.overlap, edgePs) : after,
-        spacingMm: newGap }
+      const sweep = clearanceSweep(Math.max(0,match.gap), height, gap => modeled ?
+        nearEndPercent(za,parameters,gap,match.overlap,edgePs) :
+        scoreCoupling(sameLayer ? gap : Math.hypot(gap,band.depth),match.overlap,height,edgePs,er), modeled ? 5 : 15)
+      const suggestion = { action:'增大平面边缘间距', unit: modeled ? '% 近端耦合' : '风险指数',
+        basis:'按同一边沿与平行长度复算，优先选达到情景目标的最小改动，需核对净距', ...sweep }
       for (const [item, line, other, fraction] of [[first, a, b, match.fraction], [second, b, a, match.neighborFraction]]) {
         const where = loc(line, fraction)
         if (other.id) where.primitiveIds.push(other.id)
@@ -318,7 +362,8 @@ async function pairRisks(segments, byNet, neighbors, targets, sections, planeLay
           const key = [line.layer, ...where.pointMm.map(value => Math.floor(value / 2))].join('/')
           if (!bins.has(key)) bins.set(key, { where, byAggressor: new Map() })
           const active = bins.get(key).byAggressor
-          active.set(other.net, Math.max(active.get(other.net) ?? 0, nextPercent))
+          const previous = active.get(other.net)
+          if (!previous || previous.before < nextPercent) active.set(other.net, {before:nextPercent, after:sweep.after})
         }
       }
     }
@@ -330,10 +375,13 @@ async function pairRisks(segments, byNet, neighbors, targets, sections, planeLay
   for (const [item, bins] of summed) {
     for (const { where, byAggressor } of bins.values()) {
       if (byAggressor.size < 2) continue
-      const percent = [...byAggressor.values()].reduce((a, b) => a + b, 0)
+      const contributions = [...byAggressor.values()]
+      const percent = contributions.reduce((a,b)=>a+b.before,0)
+      const afterPercent = contributions.reduce((a,b)=>a+b.after,0)
+      const rmsPercent = Math.hypot(...contributions.map(x=>x.before))
       const score = Math.min(100, 45 + 3 * percent)
       if (!item.concurrentNext || percent > item.concurrentNext.percent) {
-        item.concurrentNext = { percent, score, count: byAggressor.size, where, aggressors: [...byAggressor.keys()] }
+        item.concurrentNext = { percent, afterPercent, rmsPercent, score, count: byAggressor.size, where, aggressors: [...byAggressor.keys()] }
       }
       item.risk = Math.max(item.risk, score)
     }
@@ -366,7 +414,7 @@ export async function scanBoardRouting(routing, geometry, inventory, candidates,
     const usable = []
     for (const plane of planes.filter(plane => plane.layer === referenceId)) {
       try { usable.push(...indexReferencePlanes([plane], [{ referenceId }])) }
-      catch { issues.push('图层 ' + referenceId + ' 有一块无法读取的覆铜。') }
+      catch (error) { issues.push('图层 ' + referenceId + ' 覆铜读取失败。' + String(error?.message ?? error)) }
     }
     planeLayers.set(referenceId, usable)
   }

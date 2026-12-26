@@ -2,41 +2,56 @@
   "name": "pcb-differential-assistant",
   "uuid": "4e795ff631e04cc2b7ea8e84c1fd8e6f",
   "displayName": "PCB信号仿真",
-  "description": "整板信号初筛与优化报告，支持高速接口分档仿真、回流与相邻串扰评估",
-  "version": "0.9.2",
+  "description": "SI 信号完整性与 PI 电源完整性初筛，提供接口分档、回流分析、风险定位、AI 评估与仿真模型库",
+  "version": "1.0.0",
   "publisher": "soul",
-  "engines": { "eda": ">=4.1.105 <5.0.0" },
+  "engines": {
+    "eda": ">=4.1.105 <5.0.0"
+  },
   "categories": "PCB",
-  "keywords": ["PCB", "HDMI", "USB", "MIPI", "Ethernet", "仿真", "信号完整性"],
+  "keywords": [
+    "PCB",
+    "HDMI",
+    "FRL",
+    "microSD",
+    "USB",
+    "MIPI",
+    "Ethernet",
+    "仿真",
+    "信号完整性"
+  ],
   "images": {},
   "dependentExtensions": {},
   "activationEvents": {},
   "entry": "./dist/index",
   "headerMenus": {
-    "pcb": [{
-      "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-menu",
-      "title": "PCB信号仿真",
-      "menuItems": [{
-        "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-signals",
-        "title": "高速信号初筛",
-        "registerFn": "openSignals"
-      }, {
-        "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-board-report",
-        "title": "整板仿真报告",
-        "registerFn": "openBoardReport"
-      }, {
-        "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-model-library",
-        "title": "仿真模型库",
-        "registerFn": "openModelLibrary"
-      }, {
-        "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-ai",
-        "title": "AI 模型",
-        "menuItems": [{
-          "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-ai-settings",
-          "title": "配置模型与 API…",
-          "registerFn": "openModelSettings"
-        }]
-      }]
-    }]
+    "pcb": [
+      {
+        "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-menu",
+        "title": "PCB信号仿真",
+        "menuItems": [
+          {
+            "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-board-report",
+            "title": "SI 信号完整性",
+            "registerFn": "openBoardReport"
+          },
+          {
+            "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-pi",
+            "title": "PI 电源完整性",
+            "registerFn": "openPower"
+          },
+          {
+            "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-ai",
+            "title": "AI 模型设置",
+            "registerFn": "openModelSettings"
+          },
+          {
+            "id": "4e795ff631e04cc2b7ea8e84c1fd8e6f-model-library",
+            "title": "仿真模型库",
+            "registerFn": "openModelLibrary"
+          }
+        ]
+      }
+    ]
   }
 }

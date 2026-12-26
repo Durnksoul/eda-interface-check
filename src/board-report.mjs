@@ -1,14 +1,19 @@
+import { memoryTiming, timingText } from './memory-timing.mjs'
+import { calculationStatus } from './result-status.mjs'
 import { canUseModel, chooseBoardDepth } from './ai-models.mjs'
 import { currentBoard } from './pcb-board.mjs'
 import { readBoardRouting, scanBoardRouting } from './board-routing.mjs'
 import { readBoardGeometry, readHdmiLayout } from './hdmi-layout.mjs'
-import { defaultHdmiMode, hdmiComparisonModes, tmdsUnavailable } from './hdmi-mode.mjs'
+import { defaultHdmiMode, hdmiComparisonModes, hdmiFrlModes, hdmiLanes, tmdsUnavailable } from './hdmi-mode.mjs'
 import { simulateHdmi } from './hdmi-channel.mjs'
-import { identifyLocalSignals, loadSignalInventory, protocolLabels } from './signal-identification.mjs'
+import { hdmiEndpoint, hdmiEndpointCheck, hdmiEndpointVerdict } from './hdmi-endpoints.mjs'
+import { identifyLocalSignals, loadSignalInventory, memoryCandidate, protocolLabels } from './signal-identification.mjs'
 import { resolveSignalMode, signalModes } from './signal-modes.mjs'
-import { readSignalLayout } from './signal-layout.mjs'
-import { signalAnalysisFailure, simulateSignal } from './signal-channel.mjs'
+import { prepareChannel } from './channel-run.mjs'
+import { signalAnalysisFailure } from './signal-channel.mjs'
 import { readPartModels } from './part-model-library.mjs'
+import { isBasicProtocol } from './signal-endpoint-profiles.mjs'
+import { screenBasicSignals } from './basic-screening.mjs'
 
 const now = () => globalThis.performance?.now?.() ?? Date.now()
 const pause = () => new Promise(resolve => setTimeout(resolve, 0))
@@ -55,15 +60,24 @@ export function assignBoardDepth(jobs, limit, chosenIds = []) {
   return [...picked.values()]
 }
 
+function modeKey(mode) {
+  return mode.id ?? [mode.width, mode.height, mode.refreshHz, mode.color, mode.depth, mode.pixelClockMHz].join('/')
+}
+
 function briefMode(result, mode, protocol) {
   const eye = protocol === 'hdmi' ? result.cases?.stress?.eye : result.eye
-  return { mode: mode.label, decision: result.decision, verdict: result.verdict,
+  const status = result.status ?? calculationStatus(result.decision, false)
+  return { modeId: modeKey(mode), status, reasonCodes: result.reasonCodes ?? (result.unmodeledPads?.length ? ['MISSING_MODEL'] : []),
+    delayPs: result.delayPs, impedanceMin: result.impedanceMin, impedanceMax: result.impedanceMax,
+    branches: result.branches, uncoveredMm: result.uncoveredMm, lengthMm: result.lengthMm,
+    mode: mode.label, decision: result.decision, verdict: result.verdict, stage: result.stage, detail: result.detail,
     lossDb: protocol === 'hdmi' ? result.cases?.stress?.loss ?? null : result.lossDb ?? null,
     eye: eye ? { height: eye.height, width: eye.width } : null,
     impedanceOhms: result.longestImpedanceSection?.ohms ?? result.impedanceOhms ?? null,
     limits: result.limits ?? [], conditions: result.conditions ?? [], problems: result.problems ?? result.failedChecks ?? [],
     missingParts: result.unmodeledPads?.map(({ ref, pin, net, reason }) => ({ ref, pin, net, reason })) ?? [],
     orientations: result.orientations?.map(item => ({ orientation: item.orientation, verdict: item.verdict,
+      status: item.status, reasonCodes: item.reasonCodes, decision: item.decision,
       lossDb: item.lossDb ?? null, limits: item.limits ?? [], conditions: item.conditions ?? [] })),
     returnPath: result.returnPath ?? result.coverage ?? null,
     vias: result.vias ?? [],
@@ -73,18 +87,26 @@ function briefMode(result, mode, protocol) {
 async function solveJob(api, inventory, job, geometry, allModes, shared) {
   const { candidate, rows } = job
   const { protocol, role, operatingProfile } = candidate
-  const hdmi = protocol === 'hdmi', generic = protocol === 'generic'
-  const genericMode = { id: 'edge', label: '按 ' + rows[0].edgePs + ' ps 假设边沿的频点估算', targetOhms: 50,
-    frequencyMHz: 350000 / rows[0].edgePs, edgePs: [rows[0].edgePs, rows[0].edgePs], waveform: 'sweep' }
-  const modes = generic ? [genericMode] : allModes ? hdmi ? hdmiComparisonModes() :
+  const hdmi = protocol === 'hdmi'
+  if (isBasicProtocol(protocol)) {
+    const [result] = await screenBasicSignals(api, inventory, [candidate], {
+      context: { ...shared, geometry, rows }, plot: false,
+    })
+    const mode = briefMode({ ...result, lossDb: result.frequencyResponse?.insertionLossDb,
+      conditions: result.frequencyResponse ? ['按 50 Ω 参考端接计算。'] : [] }, result.mode, protocol)
+    mode.missingParts.forEach(part => annotatePart(part, inventory))
+    return { protocol, nets: candidate.nets, role, source: candidate.source ?? 'generic',
+      busId: candidate.memory?.id, assumedDefault: true, modes: [mode] }
+  }
+  const modes = allModes ? hdmi ? [...hdmiComparisonModes(), ...hdmiFrlModes.filter(mode => hdmiLanes(mode).includes(candidate.pair.lane))] :
     signalModes(protocol, role, operatingProfile).map(({ id }) => resolveSignalMode(protocol, id, role, operatingProfile)) : [defaultMode(candidate)]
   const outcomes = []
   let layout, layoutError
-  try {
-    layout = hdmi ? await readHdmiLayout(api, { ...inventory, pairs: [candidate.pair] }, candidate.pair, geometry, shared) :
-      await readSignalLayout(api, { ...inventory, candidates: [candidate] }, candidate, geometry,
-        { usbHigh: modes.some(mode => protocol === 'usb2' && mode.id === 'high'), ...shared })
-  } catch (error) { layoutError = error }
+  const solve = hdmi ? null : await prepareChannel(api, inventory, candidate, modes, { geometry, ...shared })
+  if (hdmi) {
+    try { layout = await readHdmiLayout(api, { ...inventory, pairs: [candidate.pair] }, candidate.pair, geometry, shared) }
+    catch (error) { layoutError = error }
+  }
   for (const mode of modes) {
     await pause()
     if (hdmi && !mode.supported) {
@@ -92,36 +114,61 @@ async function solveJob(api, inventory, job, geometry, allModes, shared) {
       continue
     }
     try {
-      if (!layout) throw layoutError
-      const result = hdmi ? simulateHdmi(layout, candidate.pair.lane, mode, false) : simulateSignal(layout, candidate, mode, false)
-      if (generic) {
-        result.decision = 'unknown'
-        result.verdict = '已估算板内频响，缺实际端接与工作条件'
-        result.conditions.push('按 50 Ω 参考端接计算。需实际驱动器边沿、端接或负载才能判断能否使用。')
-        result.problems = result.problems.filter(text => !text.startsWith('已知截面超过'))
-      }
+      if (layoutError) throw layoutError
+      const result = hdmi ? simulateHdmi(layout, candidate.pair.lane, mode, false) : solve(mode)
       outcomes.push(briefMode(result, mode, protocol))
     } catch (error) {
-      outcomes.push(briefMode(signalAnalysisFailure(error, candidate, mode, inventory.components), mode, protocol))
+      const endpointCheck = hdmi && hdmiEndpointCheck(hdmiEndpoint(inventory.components, candidate.pair), mode)
+      const failedEndpoint = endpointCheck?.decision === 'fails'
+      const failure = failedEndpoint ? { decision: 'fails', verdict: hdmiEndpointVerdict, problems: [endpointCheck.reason],
+        limits: [asError(error)] } : signalAnalysisFailure(error, candidate, mode, inventory.components, layoutError ? 'LAYOUT_READ' : 'SOLVER_ERROR')
+      outcomes.push(briefMode(failure, mode, protocol))
     }
   }
-  for (const outcome of outcomes) for (const missing of outcome.missingParts) {
-    const part = inventory.partsByRef.get(missing.ref)
-    missing.partNumber = part?.manufacturerPart || part?.partNumber || null
-  }
+  for (const outcome of outcomes) outcome.missingParts.forEach(part => annotatePart(part, inventory))
   return { protocol, nets: candidate.nets, role, connector: candidate.pair?.connector,
-    lane: candidate.pair?.lane, source: candidate.source ?? 'generic', assumedDefault: !allModes && !generic, modes: outcomes }
+    lane: candidate.pair?.lane, source: candidate.source ?? 'generic', defaultModeId: modeKey(defaultMode(candidate)), assumedDefault: !allModes, modes: outcomes }
+}
+
+function annotatePart(missing, inventory) {
+  const part = inventory.partsByRef.get(missing.ref)
+  missing.partNumber = part?.manufacturerPart || part?.partNumber || null
+}
+
+export function boardCoverage(report) {
+  const counts = { PASS: 0, CONDITIONAL: 0, FAIL: 0, PARTIAL: 0, INSUFFICIENT: 0 }
+  const measured = new Set(), attempted = new Set()
+  for (const channel of report.channels) {
+    for (const net of channel.nets) attempted.add(net)
+    for (const mode of channel.modes) {
+      counts[mode.status]++
+      if ([mode.lossDb, mode.delayPs, mode.impedanceOhms, mode.impedanceMin].some(Number.isFinite)) {
+        for (const net of channel.nets) measured.add(net)
+      }
+    }
+  }
+  const total = report.nets.length
+  return { total, measured: measured.size, attemptedOnly: attempted.size - measured.size,
+    screenOnly: total - attempted.size, percent: total ? Math.round(1000 * measured.size / total) / 10 : null, counts }
+}
+
+export function coverageText(c) {
+  const n = c.counts
+  return '深入计算取得插损、时延或阻抗的网络 ' + c.measured + ' / ' + c.total +
+    (c.percent == null ? '' : '（' + c.percent + '%）') + ' · 仅首筛 ' + c.screenOnly + ' · 已尝试但无上述数值 ' + c.attemptedOnly +
+    '。按通道档位统计，预计能用 ' + n.PASS + ' · 有条件能用 ' + n.CONDITIONAL + ' · 预计不能用 ' + n.FAIL +
+    ' · 部分算出 ' + n.PARTIAL + ' · 数据不足 ' + n.INSUFFICIENT + '。'
 }
 
 export function boardReportSummary(report) {
   const outcomes = report.channels.flatMap(channel => channel.modes)
-  return { board: report.board, version: report.version, scope: report.scope, counts: {
+  return { coverage: boardCoverage(report), board: report.board, version: report.version, scope: report.scope, counts: {
     signals: report.nets.length, references: report.references.length, unnamedPrimitives: report.unnamed,
     recognizedNets: report.nets.filter(net => net.protocol !== null).length,
     recognizedProtocols: [...new Set(report.nets.map(net => net.protocol).filter(Boolean))],
     priority: report.nets.filter(net => net.risk >= 65).length, needsReview: report.nets.filter(net => net.risk >= 28 && net.risk < 65).length,
     geometryOnly: report.nets.filter(net => net.calculations.length === 0).length,
-    channelRuns: report.channels.length, modes: outcomes.length, unknown: outcomes.filter(mode => mode.decision === 'unknown').length,
+    channelRuns: report.channels.length, modes: outcomes.length, partial: outcomes.filter(mode => mode.status === 'PARTIAL').length, unknown: outcomes.filter(mode => mode.status === 'INSUFFICIENT').length,
   }, time: report.time, issues: report.issues, strategy: report.strategy, depth: report.depth }
 }
 
@@ -138,6 +185,7 @@ export async function analyzeBoard(api, { boardId, maxChannels = 8, allModes = f
   const report = { schema: 1, version: typeof __EXTENSION_VERSION__ === 'string' ? __EXTENSION_VERSION__ : 'development',
     board: { id: board.uuid, name: board.name, projectId: board.parentProjectUuid }, scope: context, channels: [], strategy: '本地规则', time: {},
     ...await scanBoardRouting(routing, geometryResult.value, inventory, local.candidates, defaultMode),
+    memoryBuses: inventory.memoryBuses.map(({ lines, ...bus }) => ({ ...bus, nets: lines.map(line => line.net) })),
   }
   await currentBoard(api, board)
   if (geometryResult.error) report.issues.unshift('叠层或覆铜读取失败。' + asError(geometryResult.error))
@@ -194,9 +242,20 @@ export async function analyzeBoard(api, { boardId, maxChannels = 8, allModes = f
       for (const item of job.rows) item.calculations.push(report.channels.length)
       report.channels.push(solved)
     }
+    const selectedBuses = new Set(picked.map(job => job.candidate.memory?.id).filter(Boolean))
+    report.timings = []
+    for (const bus of inventory.memoryBuses.filter(b => selectedBuses.has(b.id))) {
+      onUpdate?.(report, '正在核对总线时序 · ' + bus.ref)
+      const rows = report.nets.filter(row => bus.lines.some(line => line.net === row.net))
+      const paths = await screenBasicSignals(api, inventory, bus.lines.map(line => memoryCandidate(bus, line)),
+        { details: false, context: { ...shared, geometry: geometryResult.value, rows } })
+      report.timings.push(memoryTiming(bus, paths))
+    }
     report.time.channelsMs = Math.round(now() - deepStart)
   }
   await currentBoard(api, board)
+  report.optimizations = optimizationPlan(report.nets)
+  report.coverage = boardCoverage(report)
   report.time.totalMs = Math.round(now() - start)
   return report
 }
@@ -243,7 +302,7 @@ export function describeBoardFinding(issue) {
           (issue.reference ? ' · 读到 ' + issue.reference : ''), where: issue.where }
     }
     case 'via': return { kind: issue.kind, label: '换层地过孔待核对',
-      detail: issue.nearestGroundMm == null ? '未读到可比对的贯通地过孔' : '最近贯通地过孔约 ' + num(issue.nearestGroundMm) + ' mm',
+      detail: issue.nearestGroundMm == null ? (issue.stitch?.nearest != null ? '最近地孔 ' + num(issue.stitch.nearest) + ' mm，未找到各参考层同地铜连续采样路径' : '未读到可比对的贯通地过孔') : '通过地铜采样的最近地孔约 ' + num(issue.nearestGroundMm) + ' mm',
       where: issue.where }
     case 'coupling': return { kind: issue.kind, label: '相邻走线耦合',
       detail: '与 ' + issue.neighbor + ' 平行约 ' + num(issue.overlapMm) + ' mm，间距 ' + num(issue.spacingMm) + ' mm',
@@ -268,10 +327,66 @@ export function describeLocation({ layer, layers, pointMm }) {
   return '层 ' + (layers ?? [layer]).join('/') + '，X ' + pointMm[0].toFixed(2) + '，Y ' + pointMm[1].toFixed(2) + ' mm'
 }
 
+// Store only comparable metrics; never nest prior reports or compare different boards.
+export function boardBaseline(report) {
+  const metrics = report.nets.map(n => ({ key: JSON.stringify(['net',n.net]), name:n.net,
+    values:[n.lengthMm,n.uncoveredMm,n.vias,n.risk,n.concurrentNext?.percent] }))
+  for (const c of report.channels) for (const m of c.modes) {
+    metrics.push({ key:JSON.stringify([c.protocol,c.nets,c.role,c.connector,c.lane,c.busId,m.modeId]), name:c.nets.join('/')+' · '+m.mode,
+      values:[m.delayPs,m.lossDb,m.eye?.width,m.impedanceOhms], verdict:m.verdict, channel:true })
+  }
+  return { board:report.board, metrics }
+}
+
+export function compareBoards(previous, current) {
+  if (!previous?.board.id || previous.board.id !== current.board.id ||
+      previous.board.projectId !== current.board.projectId) return null
+  const prior = new Map(previous.metrics.map(item => [item.key,item]))
+  const changes = []
+  let added = 0
+  for (const next of current.metrics) {
+    const old = prior.get(next.key)
+    if (!old) { added++; continue }
+    prior.delete(next.key)
+    const labels = next.channel ? ['时延 ps','插损 dB','眼宽 UI','阻抗 Ω'] : ['长度 mm','未覆盖 mm','过孔数','风险分','多线耦合 %']
+    const notes = []
+    const fmt = v => Number.isFinite(v) ? String(Number(v.toFixed(3))) : '未算出'
+    next.values.forEach((v,i) => {
+      if (fmt(v)!==fmt(old.values[i])) notes.push(labels[i]+' '+fmt(old.values[i])+' → '+fmt(v))
+    })
+    if (old.verdict !== next.verdict) notes.push(old.verdict+' → '+next.verdict)
+    if (notes.length) changes.push(next.name+' · '+notes.join('，'))
+  }
+  return { changes, added, absent:prior.size }
+}
+
+export function comparisonTitle(diff) {
+  return '与上次同板复算对比 · '+diff.changes.length+' 项变化，新增 '+diff.added+' 项，本次未覆盖 '+diff.absent+' 项'
+}
+
+export function optimizationPlan(nets) {
+  const rows = []
+  const seen = new Set()
+  for (const net of nets) for (const issue of net.issues) {
+    const s = issue.suggestion
+    if (!s?.history || !Number.isFinite(s.before) || !Number.isFinite(s.after)) continue
+    const ids = [...issue.where.primitiveIds].sort()
+    const key = JSON.stringify([issue.kind,ids.length ? ids : [net.net,issue.where.pointMm]])
+    if (seen.has(key)) continue
+    seen.add(key)
+    rows.push({ net:net.net, neighbor:issue.neighbor, where:issue.where, kind:issue.kind,
+      score:issue.score, ...s, history:undefined, trials:s.history.length })
+  }
+  return rows.sort((a,b)=>b.score-a.score)
+}
+
 export function describeOptimization(item) {
   if (!item) return ''
   return [item.action, item.basis,
     Number.isFinite(item.after) ? (Number.isFinite(item.before) ? item.before.toFixed(2) : '未确认') + ' → ' + item.after.toFixed(2) + ' ' + item.unit : '',
+    item.history || item.trials ? '复算 ' + (item.trials ?? item.history.length) + ' 种参数' : '',
+    Number.isFinite(item.target) ? '情景目标 ' + item.target.toFixed(2) + ' ' + item.unit + (item.widthMm ? ' ±15%' : ' 以内') : '',
+    item.reached == null ? '' : item.reached ? '达到局部目标' : '仍未达到局部目标',
     item.spacingMm ? '情景边缘间距 ' + item.spacingMm.toFixed(2) + ' mm' : '',
     item.widthMm ? '情景线宽 ' + item.widthMm.toFixed(3) + ' mm' : '',
   ].filter(Boolean).join('。')
@@ -283,14 +398,18 @@ export function boardReportMarkdown(report) {
   const { counts } = boardReportSummary(report)
   const allocation = describeBoardDepth(report.depth)
   const lines = ['# PCB 整板仿真报告', '', '板名 ' + plain(report.board.name), '扩展版本 ' + report.version,
-    report.scope, '', '信号 ' + counts.signals + ' · 深入通道 ' + counts.channelRuns + ' · 档位 ' + counts.modes,
+    report.scope, coverageText(boardCoverage(report)), '', '信号 ' + counts.signals + ' · 深入通道 ' + counts.channelRuns + ' · 档位 ' + counts.modes,
     '首轮 ' + (report.time.firstPassMs / 1000).toFixed(2) + ' s · 总计 ' + (report.time.totalMs / 1000).toFixed(2) + ' s · ' + plain(report.strategy),
     ...report.issues.map(plain), '', plain(allocation.title + '。' + allocation.detail), '']
+  if (report.comparison) lines.push('## ' + comparisonTitle(report.comparison), ...report.comparison.changes.map(text => '- ' + plain(text)), '')
+  if (report.optimizations?.length) lines.push('## 自动优化前后对比（独立情景，未改板）',
+    ...report.optimizations.map(item => '- ' + plain(item.net) + ' · ' + describeLocation(item.where) + ' · ' + describeOptimization(item)), '')
+  for (const timing of report.timings ?? []) lines.push('## 存储总线时序', ...timingText(timing).map(text => '- ' + plain(text)), '')
   for (const net of report.nets) {
     const finding = topBoardFinding(net)
     lines.push('## ' + plain(net.net), '', plain([finding.label, finding.detail, net.lengthMm.toFixed(2) + ' mm', net.assumption].filter(Boolean).join(' · ')))
     for (const detail of net.missing) lines.push('- ' + plain(detail))
-    if (net.concurrentNext) lines.push('- 同时切换情景的近端耦合估计 ' + net.concurrentNext.percent.toFixed(1) + '%，' + describeLocation(net.concurrentNext.where))
+    if (net.concurrentNext) lines.push('- 同时切换情景的近端耦合估计 ' + net.concurrentNext.percent.toFixed(1) + '%，独立切换均方根 ' + net.concurrentNext.rmsPercent.toFixed(1) + '%，逐对拉开后同向叠加约 ' + net.concurrentNext.afterPercent.toFixed(1) + '%，' + describeLocation(net.concurrentNext.where))
     for (const issue of net.issues) {
       const neighbor = issue.neighbor ? '，相邻网 ' + plain(issue.neighbor) : ''
       lines.push('- ' + issueLabels[issue.kind] + neighbor + ' · ' + describeLocation(issue.where))
@@ -300,6 +419,7 @@ export function boardReportMarkdown(report) {
       const channel = report.channels[index]
       for (const mode of channel.modes) {
         lines.push('- ' + plain(mode.mode) + ' · ' + plain(mode.verdict))
+        if (Number.isFinite(mode.delayPs)) lines.push('  - 路径时延约 ' + mode.delayPs.toFixed(1) + ' ps')
         if (mode.lossDb != null) lines.push('  - 插损 ' + mode.lossDb.toFixed(2) + ' dB' +
           (mode.eye ? '，眼高 ' + (mode.eye.height * 100).toFixed(0) + '%，眼宽 ' + mode.eye.width.toFixed(2) + ' UI' : ''))
         for (const condition of [...mode.limits, ...mode.conditions, ...mode.problems]) lines.push('  - ' + plain(condition))

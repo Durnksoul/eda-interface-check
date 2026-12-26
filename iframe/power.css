@@ -1,0 +1,15 @@
+fieldset,article{min-width:0;margin:0 0 12px;border:1px solid var(--border);border-radius:12px;padding:16px;background:var(--surface)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 16px;margin:12px 0}
+.four{grid-template-columns:repeat(4,minmax(0,1fr))}
+label,summary{font-weight:600}
+select,input[type=number]{display:block;width:100%;margin-top:4px;font-weight:400}
+.toggle{display:block;margin:12px 0}
+p{margin:6px 0;color:var(--muted);overflow-wrap:anywhere}
+h2{font-size:18px}
+summary{cursor:pointer;color:var(--accent)}
+#status{margin:10px 0;font-weight:600;color:var(--accent)}
+strong{display:block;font-size:20px;color:var(--accent)}
+.warn{color:#bb6315}
+.metric{padding:10px;background:var(--soft);border-radius:7px}
+canvas{display:block;width:100%;height:auto;background:#f7faff;border-radius:8px}
+@media(max-width:700px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

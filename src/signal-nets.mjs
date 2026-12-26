@@ -1,3 +1,4 @@
+import { microSdPorts } from './microsd-profile.mjs'
 import { readPcbSnapshot } from './pcb-board.mjs'
 
 // Each matcher provides the P-side family, the polarity token to swap, and optional lane classification.
@@ -83,6 +84,10 @@ export function classifySignals(names, components) {
   for (const { nets: [p, n] } of typeCPorts) {
     if (candidates.some(candidate => candidate.protocol === 'usb2' && candidate.nets[0] === p && candidate.nets[1] === n)) continue
     candidates.push({ ...make('usb2', p, n, 'data', false), ...usb2PortSelection(typeCPorts, p, n) })
+  }
+  for (const port of microSdPorts(components)) for (const [wire, { pin, net }] of Object.entries(port.signals)) {
+    if (endpoints.has(net)) candidates.push({ ...make('microsd', net, null, wire === 'CLK' ? 'clock' : 'data', false),
+      sd: { ref: port.ref, pin, wire } })
   }
   return candidates
 }

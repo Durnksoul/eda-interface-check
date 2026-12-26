@@ -1,105 +1,183 @@
-import { codexBridge, connectCodex, defaultBase, getModelProfiles, listModels, saveModelConfig, usesApiKey } from './ai-models.mjs'
+import { modelOptions } from './model-options.mjs'
+import { agentLabels, defaultBase, describeAgent, getAgentStatus, getModelProfiles, listModels, providerLabels,
+  saveModelConfig, testAgent, testApiModel, usesAgent } from './ai-models.mjs'
+
+import { exportBridgeInstaller } from './bridge-installer.mjs'
 
 const get = id => document.getElementById(id)
-const provider = get('provider')
-const model = get('model')
-const base = get('base')
-const apiKey = get('api-key')
-const load = get('list')
-const fields = get('model-fields')
-const current = () => ({ provider: provider.value, base: base.value, model: model.value })
-let profiles = {}
+const apiChoices = ['deepseek', 'openai', 'responses', 'claude']
+const marks = { dsh: 'DS', codex: 'GPT', claudeCode: 'CC', deepseek: 'DS', openai: 'GPT', responses: 'GPT', claude: 'CC' }
+let config, profiles = {}, agents = new Map()
+let selected = 'codex', agentMode = true, bridgeMessage = '', busy = false, statusPending = false
+const status = text => { get('status').textContent = text }
+const custom = '__custom__'
+const modelId = () => get('models').value === custom ? get('model').value.trim() : get('models').value
+const values = () => ({ provider: selected, model: modelId(), base: get('base').value.trim() })
 
-function message(text, error = false) {
-  get('status').textContent = text
-  get('status').dataset.error = String(error)
+let options
+function updatePicker() {
+  const manual = get('models').value === custom
+  get('custom-field').hidden = !manual
+  get('model').required = manual
+  const id = options.recommended
+  const label = id && options.entries.get(id)
+  get('model-tip').textContent = label ?
+    label + '。日常网络识别和整板排序优先，复杂补模可改选更强模型。实际用量取决于账号和输入。' :
+    '未匹配到推荐模型，请按服务商的速度和用量说明选择。'
 }
-
-function updateControls() {
-  const remote = usesApiKey(provider.value)
-  const codex = provider.value === 'codex'
-  model.disabled = load.disabled = provider.value === 'off'
-  base.disabled = codex || model.disabled
-  get('codex-connect').hidden = !codex
-  get('api-key-field').hidden = !remote
-  apiKey.disabled = !remote
-  base.placeholder = defaultBase(provider.value)
-  get('api-note').textContent = codex ?
-    '先启动本机 Codex 桥接，再连接 ChatGPT 账号。保存后，扩展会自动把本地规则无法确认的候选网名和引脚关系发送给 Codex。模型留空使用默认模型。' : remote ?
-    '可用服务商的 HTTPS 地址或兼容网关。API Key 用于当次请求。' :
-    '使用板内规则识别高速信号。阻抗、扫频和眼图由本机 CPU 求解，可离线使用。'
+function populateModels(current, remote) {
+  options = modelOptions(selected, current, remote)
+  const choices = [...options.entries].map(([id, label]) => new Option(label, id))
+  if (!agentMode) choices.unshift(new Option('请选择模型，或读取 API 列表', ''))
+  get('models').replaceChildren(...choices, new Option('自定义模型 ID…', custom))
+  get('models').value = options.selected
+  updatePicker()
 }
-
-provider.addEventListener('change', () => {
-  get('models').replaceChildren()
-  const previous = profiles[provider.value]
-  base.value = previous?.base || defaultBase(provider.value)
-  model.value = previous?.model || ''
-  apiKey.value = ''
-  updateControls()
+get('models').addEventListener('change', () => {
+  updatePicker()
+  if (get('models').value === custom) get('model').focus()
+  status('选择后点击「保存并使用」生效。')
 })
 
-get('codex-connect').addEventListener('click', async () => {
-  fields.disabled = true
-  try {
-    const state = await connectCodex(eda)
-    if (state.connected) message('Codex 已登录 ChatGPT 账号。可以保存选择并开始识别。')
-    else if (state.pending) message('Codex 正在等待浏览器登录。完成后可点击「读取模型列表」检查连接。')
-    else message('已发起 Codex 官方浏览器登录。完成后可点击「读取模型列表」检查连接。')
-  } catch (error) {
-    message(String(error?.message || error), true)
-  } finally { fields.disabled = false }
+function show() {
+  get('agent-mode').setAttribute('aria-pressed', agentMode)
+  get('api-mode').setAttribute('aria-pressed', !agentMode)
+  get('current-profile').textContent = config?.provider && config.provider !== 'off' ?
+    '当前使用 ' + providerLabels[config.provider] + ' · ' + (config.model === 'auto' ? '默认模型' : config.model) :
+    '当前使用本地规则'
+  const choices = agentMode ? ['dsh', 'codex', 'claudeCode'] : apiChoices
+  get('catalog').replaceChildren(...choices.map(provider => {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'provider-card'
+    button.dataset.active = String(provider === selected)
+    button.setAttribute('aria-pressed', String(provider === selected))
+    const mark = document.createElement('span'), title = document.createElement('strong'), note = document.createElement('span')
+    mark.className = 'provider-mark'
+    mark.textContent = marks[provider]
+    title.textContent = providerLabels[provider]
+    note.className = 'card-note'
+    note.textContent = [agentMode ? describeAgent(agents.get(provider)) : new URL(defaultBase(provider)).host,
+      config?.provider === provider ? '当前使用' : ''].filter(Boolean).join(' · ')
+    button.append(mark, title, note)
+    button.disabled = busy || statusPending
+    button.addEventListener('click', () => {
+      select(provider)
+      if (agentMode) void refreshAgents()
+    })
+    return button
+  }))
+  const info = agents.get(selected)
+  get('bridge-state').textContent = agentMode ? bridgeMessage : ''
+  get('detail-title').textContent = providerLabels[selected]
+  get('connection-status').textContent = agentMode ? describeAgent(info) : 'API Key 仅用于当次请求。'
+  get('cli-path').hidden = !agentMode || !info?.path
+  get('cli-path').textContent = info?.path ?? ''
+  for (const id of ['base-field', 'api-key-field', 'list']) get(id).hidden = agentMode
+  get('install-guide').hidden = !agentMode
+  get('install-bridge').disabled = busy
+  get('refresh').hidden = !agentMode
+  get('test').disabled = busy || (agentMode && (!info?.cli || info.auth === 'signed-out'))
+  get('refresh').disabled = busy || statusPending
+  for (const id of ['agent-mode', 'api-mode', 'save', 'local-only', 'base', 'models', 'model', 'api-key', 'list']) get(id).disabled = busy
+}
+
+get('base').addEventListener('input', () => {
+  get('api-key').value = ''
+  populateModels(modelId(), get('base').value.trim() === defaultBase(selected) ? undefined : [])
 })
 
-load.addEventListener('click', async () => {
-  fields.disabled = true
-  get('models').replaceChildren()
-  const credential = apiKey.value
-  apiKey.value = ''
-  message('正在读取 API 模型列表…')
+function select(provider, clearStatus = true) {
+  selected = provider
+  agentMode = usesAgent(provider)
+  get('base').value = profiles[provider]?.base ?? defaultBase(provider)
+  get('model').value = ''
+  get('api-key').value = ''
+  const external = !agentMode && get('base').value !== defaultBase(provider)
+  populateModels(profiles[provider]?.model, external ? [] : undefined)
+  if (clearStatus) status('')
+  show()
+}
+
+async function refreshAgents(force = false) {
+  if (statusPending) return
+  statusPending = true
+  bridgeMessage = force ? '正在重新检测三种官方 CLI…' : '正在检测当前 Agent…'
+  show()
   try {
-    const models = await listModels(eda, current(), credential)
-    get('models').replaceChildren(...models.map(name =>
-      new Option(provider.value === 'codex' && name === codexBridge.autoModel ? 'Codex 默认模型' : name, name)))
-    if (!model.value && models.length === 1) model.value = models[0]
-    message(provider.value === 'codex' ? 'Codex 已连接。可使用默认模型或手填账号支持的模型 ID。' :
-      models.length ? `已读到 ${models.length} 个模型。可在模型 ID 输入框中选择。` : '服务未返回模型。可以手填模型 ID。')
+    const states = await getAgentStatus(eda, force ? undefined : selected, force)
+    for (const info of states) agents.set(info.agent, info)
+    bridgeMessage = '本机桥接已连接。登录和凭据由各 Agent 的官方工具管理。'
   } catch (error) {
-    message(String(error?.message || error), true)
+    agents.clear()
+    bridgeMessage = error.message
   } finally {
-    fields.disabled = false
+    statusPending = false
+    show()
   }
-})
+}
 
-get('model-form').addEventListener('submit', async event => {
+async function action(work) {
+  busy = true
+  status('')
+  show()
+  try { await work() }
+  catch (error) { status(error.message) }
+  finally { busy = false; show() }
+}
+
+get('install-bridge').addEventListener('click', () => action(async () => {
+  status(await exportBridgeInstaller(eda))
+}))
+get('agent-mode').addEventListener('click', () => {
+  if (agentMode) return
+  select(usesAgent(config?.provider) ? config.provider : 'codex')
+  void refreshAgents()
+})
+get('api-mode').addEventListener('click', () => {
+  if (!agentMode) return
+  select(apiChoices.includes(config?.provider) ? config.provider : 'deepseek')
+})
+get('refresh').addEventListener('click', () => refreshAgents(true))
+get('local-only').addEventListener('click', () => action(async () => {
+  config = await saveModelConfig(eda, { provider: 'off' })
+  status('后续操作将使用本地规则。')
+}))
+get('model-form').addEventListener('submit', event => {
   event.preventDefault()
-  fields.disabled = true
-  try {
-    const config = await saveModelConfig(eda, current())
-    if (config.model) profiles[config.provider] = config
-    apiKey.value = ''
-    message(config.provider === 'off' ? '已选择仅用板内规则识别。' :
-      config.provider === 'codex' ? '已选择 Codex。打开「高速信号初筛」后可发起识别。' : `已选择 ${config.model}。`)
-  } catch (error) {
-    message(String(error?.message || error), true)
-  } finally {
-    fields.disabled = false
-  }
+  void action(async () => {
+    if (!modelId()) throw new Error('请先选择或填写模型。')
+    config = await saveModelConfig(eda, values())
+    profiles[config.provider] = config
+    if (get('models').value === custom) get('model').value = config.model
+    status('模型配置已保存。')
+  })
 })
+get('list').addEventListener('click', () => action(async () => {
+  const names = await listModels(eda, values(), get('api-key').value)
+  populateModels(modelId(), names)
+  status(names.length ? '已读取 ' + names.length + ' 个模型。' : '未返回文本模型，可以手填模型 ID。')
+  get('models').focus()
+}))
+get('test').addEventListener('click', () => action(async () => {
+  if (!modelId()) throw new Error('请先选择或填写模型。')
+  status('正在发送一条短测试消息…')
+  if (agentMode) await testAgent(eda, values())
+  else await testApiModel(eda, values(), get('api-key').value)
+  status('测试通过，模型已返回预期文本。')
+}))
 
-updateControls()
-fields.disabled = true
-void (async () => {
+async function init() {
   try {
-    const { selected: saved, profiles: known } = await getModelProfiles(eda)
-    profiles = known
-    provider.value = saved.provider
-    base.value = saved.base
-    model.value = saved.model
-    updateControls()
+    const saved = await getModelProfiles(eda)
+    config = saved.selected
+    profiles = saved.profiles
+    select(config.provider === 'off' ? 'codex' : config.provider)
+    if (agentMode) void refreshAgents()
   } catch (error) {
-    message(String(error?.message || error), true)
-  } finally {
-    fields.disabled = false
+    select('codex')
+    status(error.message)
   }
-})()
+}
+
+void init()

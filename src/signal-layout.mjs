@@ -215,7 +215,10 @@ export async function readSignalLayout(api, snapshot, candidate, geometryPromise
       }
     }))
     result = { orientations }
-  } else result = await readLayout()
+  } else {
+    const sink = candidate.memory?.sink ?? (candidate.sd && { ref: candidate.sd.ref, pin: candidate.sd.pin })
+    result = await readLayout(sink ? new Map([[candidate.nets[0], sink]]) : undefined)
+  }
   await currentBoard(api, snapshot.board)
   return result
 }

@@ -1,3 +1,5 @@
+import { microSdModes, sdModeForSignal } from './microsd-profile.mjs'
+
 const differential = (id, label, rateMHz, targetOhms, options = {}) => ({
   id, label, rateMHz, frequencyMHz: rateMHz / 2, targetOhms, waveform: 'nrz', ...options,
 })
@@ -10,7 +12,15 @@ const rgmii = (id, label, clockMHz) => ({
   id, label, clockMHz, rateMHz: 2 * clockMHz, frequencyMHz: clockMHz, targetOhms: 50, waveform: 'cmos',
 })
 
+const basic = { id: 'edge', label: '基础初筛 · 假设 1 ns 边沿', targetOhms: 50, frequencyMHz: 350,
+  edgePs: [1000, 1000], waveform: 'sweep' }
+
 export const signalProtocols = {
+  rom: { label: '并行 EPROM', modes: [basic], defaultMode: 'edge' },
+  sdram: { label: 'SDR SDRAM', modes: [basic], defaultMode: 'edge' },
+  sram: { label: '并行 SRAM', modes: [basic], defaultMode: 'edge' },
+  spiflash: { label: 'SPI Flash', modes: [basic], defaultMode: 'edge' },
+  generic: { label: '待确认接口', modes: [basic], defaultMode: 'edge' },
   usb2: { label: 'USB 2.0', modes: [
     differential('low', 'Low Speed · 1.5 Mb/s', 1.5, 90, { edgePs: [75000, 100000] }),
     differential('full', 'Full Speed · 12 Mb/s', 12, 90, { edgePs: [4000, 10000] }),
@@ -44,6 +54,7 @@ export const signalProtocols = {
     ethernet('100', '100BASE-TX · 100 Mb/s', 31.25),
     ethernet('1000', '1000BASE-T · 1 Gb/s', 80),
   ], defaultMode: '1000' },
+  microsd: { label: 'TF / microSD', modes: microSdModes, defaultMode: 'default' },
   rgmii: { label: '以太网 MAC ↔ PHY（RGMII）', modes: [
     rgmii('10', '10 Mb/s · 2.5 MHz', 2.5),
     rgmii('100', '100 Mb/s · 25 MHz', 25),
@@ -54,9 +65,10 @@ export const signalProtocols = {
 export function resolveSignalMode(protocol, id, role, operatingProfile) {
   if (!Object.hasOwn(signalProtocols, protocol)) throw new Error('请选择接口类型。')
   const definition = signalProtocols[protocol]
-  const preferred = role === 'reference' ? '25' : operatingProfile?.ratesMbps?.length ? '0.594' : definition.defaultMode
+  const preferred = role === 'reference' ? '25' : operatingProfile?.defaultMode ?? (operatingProfile?.ratesMbps?.length ? '0.594' : definition.defaultMode)
   const mode = signalModes(protocol, role, operatingProfile).find(item => item.id === (id ?? preferred))
-  if (!mode) throw new Error('请选择一个有效的速率档位。')
+  if (!mode) throw new Error(operatingProfile?.usbModes ? '此档位超出当前接法的端点能力。' + operatingProfile.reason : '请选择一个有效的速率档位。')
+  if (protocol === 'microsd') return sdModeForSignal(mode, role)
   if (role !== 'clock') return mode
   const frequencyMHz = { dphy: mode.rateMHz / 2, lvds: mode.clockMHz, pcie: 100, rgmii: mode.clockMHz }[protocol]
   return frequencyMHz ? { ...mode, frequencyMHz, waveform: 'clock' } : mode
@@ -67,6 +79,7 @@ export function signalModes(protocol, role, operatingProfile) {
     id: String(frequencyMHz), label: `${frequencyMHz} MHz · PHY 参考时钟`, frequencyMHz, targetOhms: 50, waveform: 'clock',
   }))
   const modes = signalProtocols[protocol]?.modes ?? []
+  if (protocol === 'usb2' && operatingProfile?.usbModes) return modes.filter(mode => operatingProfile.usbModes.includes(mode.id))
   if (protocol !== 'dphy' || !operatingProfile?.ratesMbps?.length) return modes
   const driverModes = operatingProfile.ratesMbps.map(mbps => {
     const rate = mbps / 1000

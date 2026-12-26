@@ -3,23 +3,26 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>整板仿真报告</title>
+  <title>SI 信号完整性</title>
   <link rel="stylesheet" href="/iframe/board-report.css">
   <script defer src="/iframe/board-report.js"></script>
-</head>
+<link rel="stylesheet" href="/iframe/workbench.css"></head>
 <body>
   <main>
     <header>
       <div>
-        <h1>整板仿真报告</h1>
+        <h1>SI 信号完整性 <span class="version-badge">v1.0 公测</span></h1>
         <p id="board">选择计算方式，扫描当前 PCB</p>
       </div>
-      <div class="exports">
-        <button id="save-md" type="button" disabled>导出 Markdown</button>
-        <button id="save-json" type="button" disabled>导出 JSON</button>
-      </div>
     </header>
+<nav class="work-tabs" aria-label="分析视图"><button type="button" data-tab="board">整板分析</button><button type="button" data-tab="interface">接口仿真</button><button type="button" data-tab="risk">风险定位</button><button type="button" data-tab="report">仿真报告</button></nav>
+
+    <div data-view="interface" hidden><div id="interface-host"></div><template id="interface-view"><!-- SIGNAL_CONTENT --></template></div>
+    <div data-view="risk report" hidden><div id="no-report" class="work-blank"><p>完成整板分析后，可查看风险位置并导出报告。</p><button data-goto="board">去整板分析</button></div></div>
+    <div data-view="board">
     <section class="setup" aria-label="仿真设置">
+      <div class="work-actions"><button class="primary" type="button" id="run">一键分析整板</button><span class="aside">本机计算 · 板内信号首筛与重点通道仿真</span></div>
+      <details class="work-advanced"><summary>高级设置与联网 AI 分配</summary>
       <div class="setup-options">
         <label>深入通道上限 <select id="depth">
           <option value="0">仅整板首筛</option><option value="4">4 条</option>
@@ -38,32 +41,53 @@
             <input id="key" type="password" maxlength="512" autocomplete="off" aria-describedby="ai-hint key-error">
           </label>
           <p id="key-error" role="alert" hidden></p>
-          <p id="codex-state" class="aside" role="status" hidden></p>
+          <p id="agent-state" class="aside" role="status" hidden></p>
           <div class="method-actions">
             <button id="run-ai" class="primary" type="button" disabled>用联网 AI 分配并仿真</button>
-            <button id="choose-codex" type="button">使用当前 Codex</button>
-            <button id="codex-login" type="button" hidden>登录 Codex</button>
             <button id="ai-settings" type="button">配置 AI 模型</button>
             <button id="reload-ai" class="quiet" type="button">刷新配置</button>
           </div>
         </section>
-        <section class="method offline" aria-labelledby="offline-title">
-          <h2 id="offline-title">本地规则仿真</h2>
-          <p class="aside">按走线、回流和接口类型挑选通道。可离线运行。</p>
-          <div class="method-actions">
-            <button id="run" type="button">用本地规则仿真</button>
-          </div>
-        </section>
-      </div>
+      </div></details>
       <div class="run-status" role="status" aria-atomic="true">
         <strong id="status">等待开始</strong>
         <span id="run-depth">整板先做一次几何首筛，再按所选上限计算通道。</span>
       </div>
     </section>
+    </div>
     <div id="results" hidden>
+      <div data-view="board report">
+      <section class="prototype-advice" id="prototype-advice" aria-labelledby="prototype-title" hidden>
+        <div class="prototype-top">
+          <div>
+            <h2 id="prototype-title">打样建议</h2>
+            <p class="prototype-verdict" id="prototype-verdict"></p>
+          </div>
+          <div class="prototype-counts">
+            <span>阻断项 <strong id="prototype-blockers"></strong></span>
+            <span>关键待确认 <strong id="prototype-pending"></strong></span>
+          </div>
+        </div>
+        <p class="aside">按本次默认档位评估板内信号。电源、DRC 和实际工作条件需另行核对。</p>
+        <details id="prototype-details" hidden>
+          <summary>查看阻断项和待确认项</summary>
+          <ul id="prototype-items"></ul>
+        </details>
+      </section>
+      <div id="memory-timings"></div>
+      <p class="aside">在此窗口再次运行同一 PCB，可比较两次结果。参数试算不会修改版图。</p>
+      <div id="optimization-results"></div>
+      <p id="coverage" class="aside"></p>
       <section id="metrics" class="metrics" aria-label="本次结果"></section>
       <ul class="notes" id="notes" hidden></ul>
-      <div class="report">
+      <div class="work-actions" data-view="board"><button data-goto="risk">查看风险位置</button><button data-goto="report">查看报告</button></div>
+      </div>
+      <div data-view="report" hidden>      <div class="exports">
+        <button id="save-md" type="button" disabled>导出 Markdown</button>
+        <button id="save-json" type="button" disabled>导出 JSON</button>
+      </div>
+<pre id="si-preview" class="work-preview"></pre></div>
+      <div data-view="risk" hidden><div class="report">
         <section class="results-list" aria-label="信号网络">
           <div class="filters">
             <label class="query">查找 <input id="query" type="search" placeholder="网名、协议、端点" autocomplete="off"></label>
@@ -86,7 +110,7 @@
         </section>
         <section class="details" id="details" aria-label="网络报告"></section>
       </div>
-    </div>
+    </div></div>
   </main>
 </body>
 </html>

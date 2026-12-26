@@ -1,10 +1,13 @@
-import { codexBridge, connectCodex, getCodexStatus, getModelProfiles, saveModelConfig, usesApiKey } from './ai-models.mjs'
+import { timingText } from './memory-timing.mjs'
+import { sameApiTarget, describeAgent, getAgentStatus, getModelConfig, providerLabels, usesAgent, usesApiKey } from './ai-models.mjs'
 import { openModelSettings } from './index.js'
-import { currentBoard } from './pcb-board.mjs'
+import { focusBoardFinding } from './board-locate.mjs'
+import { boardPrototypeAdvice } from './board-prototype-advice.mjs'
 import { protocolLabels } from './signal-identification.mjs'
-import { analyzeBoard, boardReportMarkdown, boardReportSummary, describeBoardDepth, describeBoardFinding,
-  describeLocation, describeOptimization, topBoardFinding } from './board-report.mjs'
+import { boardBaseline, compareBoards, comparisonTitle, coverageText, analyzeBoard, boardReportMarkdown, boardReportSummary, describeBoardDepth, describeBoardFinding,
+  describeOptimization, topBoardFinding } from './board-report.mjs'
 
+import { workbench } from './workbench.mjs'
 const get = id => document.getElementById(id)
 function node(tag, value, className) {
   const item = document.createElement(tag)
@@ -16,127 +19,52 @@ const status = message => { get('status').textContent = message }
 const errorText = error => String(error?.message ?? error)
 const f = (value, n = 2) => Number.isFinite(value) ? value.toFixed(n) : '—'
 const nPerPage = 36
-const providerLabels = { codex: 'Codex', openai: 'OpenAI Chat Completions', responses: 'OpenAI Responses', claude: 'Claude' }
-const decisionLabels = { works: '预计能用', conditional: '满足条件时预计能用', fails: '预计不能用', unknown: '数据不足' }
+const decisionLabels = { works: '预计能用', conditional: '满足条件时预计能用', fails: '预计不能用', unknown: '数据不足', partial: '部分算出' }
+let baseline
 let report, selected, config, finished, page = 0, busy = false, readingConfig = false, configError = false
-let codexState, codexError = '', checkingCodex = false, loginPoll
+let agentState, agentError = ''
 
 function aiControls() {
   const configured = Boolean(providerLabels[config?.provider])
-  const codex = config?.provider === 'codex'
-  const ready = configured && (!codex || Boolean(codexState?.connected))
+  const agent = usesAgent(config?.provider)
+  const ready = configured && (!agent || (agentState?.cli && agentState.auth !== 'signed-out'))
   const enabled = Number(get('depth').value) > 0
   get('run').disabled = busy
-  get('ai-settings').disabled = busy || readingConfig || checkingCodex
-  get('choose-codex').disabled = busy || readingConfig || checkingCodex
-  get('choose-codex').hidden = codex && Boolean(codexState?.connected)
-  get('codex-login').disabled = busy || readingConfig || checkingCodex || Boolean(codexState?.pending)
-  get('codex-login').hidden = !codex || !codexState || codexState.connected
-  get('reload-ai').disabled = busy || readingConfig || checkingCodex
-  get('run-ai').disabled = busy || readingConfig || checkingCodex || !ready || !enabled
+  get('ai-settings').disabled = busy || readingConfig
+  get('reload-ai').disabled = busy || readingConfig
+  get('run-ai').disabled = busy || readingConfig || !ready || !enabled
   get('all-modes').disabled = busy || !enabled
   get('depth').disabled = busy
-  get('key').disabled = busy
-  get('key-field').hidden = !configured || !usesApiKey(config.provider)
+  get('key').disabled = busy || readingConfig
+  get('key-field').hidden = !usesApiKey(config?.provider)
   const indicator = get('ai-state')
-  indicator.dataset.state = ready && !configError ? 'ready' : 'unavailable'
-  indicator.textContent = readingConfig && !configured ? '正在读取配置' : configError ? '读取配置失败' :
-    configured ? providerLabels[config.provider] + ' · ' + (config.model === codexBridge.autoModel ? '默认模型' : config.model) : '未配置联网模型'
-  get('ai-hint').textContent = !configured ? '可直接选择 Codex，也可在模型设置中选 OpenAI 或 Claude。' :
-    !enabled ? '深入通道上限设为 4 条或更多后，可运行 AI 分配。' :
-      '候选通道超过上限时才请求 AI 分配。仿真由本机完成。'
-  const login = get('codex-state')
-  login.hidden = !codex && !codexError
-  login.textContent = checkingCodex ? '正在检查本机 Codex 登录。' : codexError ? codexError :
-    codexState?.connected ? '已连接本机 Codex 的 ChatGPT 登录。' : codexState?.pending ?
-      '等待浏览器登录。完成后会自动复查，也可点击「刷新配置」。' :
-      codexState ? '本机桥接可用。请点击「登录 Codex」，用当前 ChatGPT 账号完成授权。' : ''
+  indicator.dataset.state = ready ? 'ready' : 'unavailable'
+  indicator.textContent = readingConfig ? '正在读取配置' : configError ? '读取配置失败 · ' + configError :
+    configured ? providerLabels[config.provider] + ' · ' + (config.model === 'auto' ? '默认模型' : config.model) : '未配置联网模型'
+  get('ai-hint').textContent = !configured ? '在 AI 设置中选择本机 Agent 或 API。' :
+    !enabled ? '选定深入通道上限后，可运行 AI 分配。' : '候选通道超过上限时才请求 AI 分配。仿真由本机完成。'
+  const connection = get('agent-state')
+  connection.hidden = !agent
+  connection.textContent = readingConfig ? '正在检测所选 Agent。' : agentError || describeAgent(agentState)
 }
 
-async function readCodexConnection() {
-  codexError = ''
-  if (config?.provider !== 'codex') {
-    stopLoginPoll()
-    codexState = undefined
-    return
-  }
-  try {
-    codexState = await getCodexStatus(eda)
-    if (codexState.connected) stopLoginPoll()
-  } catch (error) {
-    codexState = undefined
-    codexError = errorText(error)
-    stopLoginPoll()
-  }
-}
-
-async function refreshModel() {
-  if (busy || readingConfig || checkingCodex) return
+async function refreshModel(force = false) {
+  if (busy || readingConfig) return
   readingConfig = true
   aiControls()
-  try {
-    config = (await getModelProfiles(eda)).selected
-    configError = false
-    await readCodexConnection()
-  } catch {
-    config = undefined
-    codexState = undefined
-    codexError = ''
-    stopLoginPoll()
-    configError = true
-  } finally {
-    readingConfig = false
-    aiControls()
+  agentState = undefined
+  agentError = ''
+  configError = false
+  const previous = config
+  try { config = await getModelConfig(eda, force) }
+  catch (error) { config = undefined; configError = errorText(error) }
+  if (!sameApiTarget(previous, config)) get('key').value = ''
+  if (usesAgent(config?.provider)) {
+    try { agentState = (await getAgentStatus(eda, config.provider, force)).find(item => item.agent === config.provider) }
+    catch (error) { agentError = errorText(error) }
   }
-}
-
-async function chooseCodex() {
-  if (busy || readingConfig || checkingCodex) return
-  checkingCodex = true
+  readingConfig = false
   aiControls()
-  try {
-    const { profiles } = await getModelProfiles(eda)
-    config = await saveModelConfig(eda, profiles.codex ?? { provider: 'codex' })
-    configError = false
-    if (get('depth').value === '0') get('depth').value = '8'
-    await readCodexConnection()
-  } catch (error) {
-    codexError = errorText(error)
-  } finally {
-    checkingCodex = false
-    aiControls()
-  }
-}
-
-function stopLoginPoll() {
-  clearTimeout(loginPoll)
-  loginPoll = undefined
-}
-
-function watchCodexLogin(until) {
-  stopLoginPoll()
-  loginPoll = setTimeout(async () => {
-    await refreshModel()
-    if (config?.provider === 'codex' && codexState?.pending && Date.now() < until) watchCodexLogin(until)
-  }, 4000)
-}
-
-async function loginCodex() {
-  if (busy || readingConfig || checkingCodex || config?.provider !== 'codex') return
-  checkingCodex = true
-  codexError = ''
-  aiControls()
-  try {
-    const state = await connectCodex(eda)
-    codexState = { connected: Boolean(state.connected), pending: !state.connected }
-    if (codexState.pending) watchCodexLogin(Date.now() + 120000)
-  } catch (error) {
-    codexError = errorText(error)
-    stopLoginPoll()
-  } finally {
-    checkingCodex = false
-    aiControls()
-  }
 }
 
 function modesFor(item) {
@@ -151,17 +79,30 @@ function studyStatus(item) {
   return '本次只做首筛，尚无档位结论'
 }
 
-function locate(issue, board) {
-  const go = node('button', '在 PCB 里选中')
+function locate(where, board) {
+  const action = node('div')
+  const go = node('button', '跳到 PCB 并放大')
+  const feedback = node('p', '', 'aside')
+  feedback.hidden = true
+  feedback.setAttribute('role', 'status')
   go.type = 'button'
   go.addEventListener('click', async () => {
+    go.disabled = true
+    feedback.hidden = true
     try {
-      await currentBoard(eda, { uuid: board.id, parentProjectUuid: board.projectId })
-      if (!(await eda.pcb_SelectControl.doSelectPrimitives(issue.where.primitiveIds))) throw new Error('客户端未能选中图元。')
-      status('已选中图元。关闭报告即可在 PCB 查看。')
-    } catch (error) { status(errorText(error) + ' 可按报告里的图层与坐标查看。') }
+      const hidden = await focusBoardFinding(eda, where, board)
+      status('已跳到 PCB 问题点并放大。')
+      if (!hidden) {
+        feedback.textContent = 'PCB 已放大。收起报告即可查看。'
+        feedback.hidden = false
+      }
+    } catch (error) {
+      feedback.textContent = errorText(error)
+      feedback.hidden = false
+    } finally { go.disabled = false }
   })
-  return go
+  action.append(go, feedback)
+  return action
 }
 
 function renderModes(target, item) {
@@ -171,9 +112,11 @@ function renderModes(target, item) {
   for (const mode of modes) {
     const card = node('article')
     card.append(node('strong', mode.mode), node('p', mode.verdict))
+    if (mode.detail) card.append(node('p', (mode.stage === 'SOLVER_ERROR' ? '通道计算失败 · ' : '核对走线与端点 · ') + mode.detail))
+    if (Number.isFinite(mode.delayPs)) card.append(node('p', '路径时延约 ' + f(mode.delayPs, 1) + ' ps'))
     if (mode.lossDb != null) card.append(node('p', '插损 ' + f(mode.lossDb) + ' dB' +
       (mode.eye ? ' · 眼高 ' + f(mode.eye.height * 100, 0) + '% · 眼宽 ' + f(mode.eye.width) + ' UI' : '')))
-    const basis = [...new Set([...mode.limits, ...mode.conditions, ...mode.problems])]
+    const basis = [...new Set([...mode.limits, ...mode.conditions, ...mode.problems])].filter(note => note !== mode.detail)
     if (basis.length || mode.missingParts.length) {
       const notes = node('ul')
       notes.append(...basis.map(text => node('li', text)), ...mode.missingParts.map(part =>
@@ -211,7 +154,10 @@ function renderDetails() {
     verdict.append(node('p', modes[0].verdict + ' · ' + modes[0].mode))
   } else if (modes.length) {
     const totals = new Map()
-    for (const mode of modes) totals.set(mode.decision, (totals.get(mode.decision) ?? 0) + 1)
+    for (const mode of modes) {
+      const key = mode.status === 'PARTIAL' ? 'partial' : mode.decision
+      totals.set(key, (totals.get(key) ?? 0) + 1)
+    }
     verdict.append(node('p', Object.entries(decisionLabels).filter(([decision]) => totals.has(decision))
       .map(([decision, label]) => label + ' ' + totals.get(decision) + ' 档').join(' · ')))
   } else if (item.depth) {
@@ -226,17 +172,16 @@ function renderDetails() {
     const aggregate = node('article')
     aggregate.append(node('strong', '多条邻线可能同时耦合'),
       node('p', item.concurrentNext.count + ' 条邻线 · 同时切换情景估算 ' + f(item.concurrentNext.percent, 1) + '%'),
-      node('p', describeLocation(item.concurrentNext.where), 'aside'))
-    if (item.concurrentNext.where.primitiveIds.length) aggregate.append(locate(item.concurrentNext, report.board))
+      node('p','独立切换均方根约 ' + f(item.concurrentNext.rmsPercent) + '% · 各邻线独立扩大间距后同向叠加约 ' + f(item.concurrentNext.afterPercent) + '%'),
+      locate(item.concurrentNext.where, report.board))
     target.append(aggregate)
   }
   for (const issue of item.issues) {
     const finding = describeBoardFinding(issue)
     const card = node('article')
-    card.append(node('strong', finding.label), node('p', finding.detail),
-      node('p', describeLocation(issue.where), 'aside'))
+    card.append(node('strong', finding.label), node('p', finding.detail))
     if (issue.suggestion) card.append(node('p', describeOptimization(issue.suggestion)))
-    if (issue.where.primitiveIds.length) card.append(locate(issue, report.board))
+    card.append(locate(issue.where, report.board))
     target.append(card)
   }
   if (item.missing.length) {
@@ -255,7 +200,7 @@ function renderDetails() {
 function hasFinding(item, key) {
   if (key === 'all') return true
   if (key === 'done') return item.calculations.length > 0
-  if (key === 'data') return item.missing.length > 0
+  if (key === 'data') return item.missing.length > 0 || modesFor(item).some(mode => mode.decision === 'unknown' || mode.missingParts.length)
   return item.issues.some(issue => issue.kind === key && issue.referenceState !== 'missing-data') ||
     key === 'coupling' && Boolean(item.concurrentNext)
 }
@@ -308,7 +253,7 @@ function renderRows() {
     if (finding.detail) evidence.append(node('span', finding.detail, 'finding-evidence'))
     const modes = modesFor(item)
     if (modes.length) {
-      const conclusion = modes.length === 1 ? decisionLabels[modes[0].decision] ?? modes[0].verdict : '已计算 ' + modes.length + ' 个档位'
+      const conclusion = modes.length === 1 ? modes[0].verdict : '已计算 ' + modes.length + ' 个档位'
       evidence.append(node('span', '深入仿真 · ' + conclusion, 'done-text'))
     } else if (item.depth) {
       evidence.append(node('span', studyStatus(item), 'done-text'))
@@ -319,10 +264,77 @@ function renderRows() {
   renderDetails()
 }
 
+function renderPrototypeAdvice() {
+  const panel = get('prototype-advice')
+  panel.hidden = !finished
+  if (!finished) return
+  const advice = boardPrototypeAdvice(report)
+  panel.dataset.state = advice.state
+  get('prototype-verdict').textContent = advice.title
+  get('prototype-blockers').textContent = advice.blockers.length
+  get('prototype-pending').textContent = advice.pending.length
+
+  const items = [...advice.blockers, ...advice.pending]
+  const details = get('prototype-details')
+  details.hidden = !items.length
+  details.open = false
+  get('prototype-items').replaceChildren(...items.map(item => {
+    const entry = node('li')
+    entry.append(node('strong', [item.blocked ? '阻断' : '待确认', item.name, item.mode].filter(Boolean).join(' · ')),
+      node('p', item.reason))
+    if (item.where) {
+      entry.append(locate(item.where, report.board))
+    } else if (item.net) {
+      const button = node('button', '查看网络报告')
+      button.type = 'button'
+      button.addEventListener('click', () => {
+        const index = report.nets.findIndex(row => row.net === item.net)
+        if (index < 0) return
+        get('filter').value = 'all'
+        get('query').value = ''
+        selected = report.nets[index]
+        page = Math.floor(index / nPerPage)
+        renderRows()
+        get('details').scrollIntoView({ block: 'start' })
+      })
+      entry.append(button)
+    }
+    return entry
+  }))
+}
+
 function render(result) {
   report = result
-  const { counts, time } = boardReportSummary(report)
+  const { counts, time, coverage } = boardReportSummary(report)
+  const plan = get('optimization-results')
+  plan.replaceChildren()
+  if (report.comparison) {
+    const diff = node('details')
+    diff.append(node('summary',comparisonTitle(report.comparison)),...report.comparison.changes.map(text=>node('p',text)))
+    plan.append(diff)
+  }
+  if (report.optimizations?.length) {
+    const panel = node('details')
+    panel.append(node('summary', '自动优化前后对比 · ' + report.optimizations.length + ' 项'),
+      node('p','各处独立试算，未改动 PCB。布线空间、线宽和孔距需另做 DRC。','aside'))
+    for (const item of report.optimizations) {
+      const card = node('article')
+      card.append(node('strong', [item.net,item.neighbor].filter(Boolean).join(' / ')),
+        node('p',describeOptimization(item)),locate(item.where,report.board))
+      panel.append(card)
+    }
+    plan.append(panel)
+  }
+  get('memory-timings').replaceChildren(...(report.timings ?? []).map(timing => {
+    const panel = node('details')
+    panel.append(node('summary', '总线时序与分档 · ' + timing.model + ' · ' + timing.ref),
+      ...timingText(timing).map(text => node('p', text)))
+    return panel
+  }))
+  get('coverage').textContent = coverageText(coverage)
   get('results').hidden = false
+  get('no-report').hidden = true
+  get('si-preview').textContent=finished ? boardReportMarkdown(report) : '计算中，完成后生成报告。'
   get('board').textContent = report.board.name || '当前 PCB'
   get('notes').replaceChildren(...report.issues.map(text => node('li', text)))
   get('notes').hidden = !report.issues.length
@@ -336,19 +348,20 @@ function render(result) {
     item.append(node('strong', value), node('span', name))
     return item
   }))
-  const labels = { all: '所有信号', impedance: '阻抗偏差', return: '参考回流', via: '过孔回流', coupling: '相邻串扰', data: '待补数据', done: '已深入计算' }
+  const labels = { all: '所有信号', impedance: '阻抗偏差', return: '参考回流', via: '过孔回流', coupling: '相邻串扰', data: '待补数据', done: '已尝试深入计算' }
   for (const option of get('filter').options) {
     option.textContent = labels[option.value] + '（' + report.nets.filter(item => hasFinding(item, option.value)).length + '）'
   }
   const allocation = describeBoardDepth(report.depth)
   get('run-depth').textContent = allocation.title + '。' + allocation.detail
+  renderPrototypeAdvice()
   renderRows()
 }
 
 async function run(online) {
   if (busy || (online && get('run-ai').disabled)) return
   const maxChannels = Number(get('depth').value)
-  let apiKey = online ? get('key').value.trim() : ''
+  let apiKey = online && usesApiKey(config?.provider) ? get('key').value.trim() : ''
   if (online && usesApiKey(config?.provider) && !apiKey) {
     const message = '请填入本次 API Key，或点击「用本地规则仿真」。'
     get('key-error').textContent = message
@@ -368,6 +381,7 @@ async function run(online) {
   report = selected = undefined
   page = 0
   get('results').hidden = true
+  get('no-report').hidden = false
   if (online) get('key').value = ''
   try {
     const result = await analyzeBoard(eda, {
@@ -375,6 +389,9 @@ async function run(online) {
       config: online ? config : undefined, apiKey,
       onUpdate: (partial, phase) => { render(partial); status(phase) },
     })
+    const next = boardBaseline(result)
+    result.comparison = compareBoards(baseline,next)
+    baseline = next
     finished = true
     render(result)
     get('save-md').disabled = get('save-json').disabled = false
@@ -395,11 +412,9 @@ async function save(format) {
 }
 get('run').addEventListener('click', () => run(false))
 get('run-ai').addEventListener('click', () => run(true))
-get('choose-codex').addEventListener('click', chooseCodex)
-get('codex-login').addEventListener('click', loginCodex)
 get('ai-settings').addEventListener('click', openModelSettings)
-get('reload-ai').addEventListener('click', refreshModel)
-window.addEventListener('focus', refreshModel)
+get('reload-ai').addEventListener('click', () => refreshModel(true))
+window.addEventListener('focus', () => refreshModel())
 get('depth').addEventListener('change', aiControls)
 get('key').addEventListener('input', () => {
   get('key-error').hidden = true
@@ -413,3 +428,14 @@ get('query').addEventListener('input', () => { page = 0; renderRows() })
 get('filter').addEventListener('change', () => { page = 0; renderRows() })
 void refreshModel()
 
+workbench(async view=>{
+  if (view!=='interface') return
+  const host=get('interface-host')
+  if (!host.shadowRoot) {
+    const root=host.attachShadow({mode:'open'})
+    root.append(get('interface-view').content.cloneNode(true))
+    try { await import('./signal-app.mjs') }
+    catch(error) { root.prepend(node('p','接口面板加载失败 · '+errorText(error))) }
+  }
+  window.dispatchEvent(new Event('resize'))
+})

@@ -61,7 +61,9 @@ test('USB high speed includes the modeled return in both directions and preserve
   const modeled = { ...route, usbReturnMeshes: [{ ...mesh, rail: 'VBUS' }] }
   const after = simulateSignal(modeled, candidate, mode, true)
   assert.equal(before.decision, 'unknown')
-  assert.equal(after.verdict, '预计能用（选中走线初筛）')
+  assert.equal(after.decision, 'conditional')
+  assert.equal(after.status, 'CONDITIONAL')
+  assert.match(after.verdict, /满足.*预计能用/)
   assert.equal(after.usbReturn.boardMesh.complete, true)
   assert.equal(after.usbReturn.boardMesh.checks.length, 6)
   assert.ok(after.cases.stress.reverseEye)
@@ -69,5 +71,7 @@ test('USB high speed includes the modeled return in both directions and preserve
   assert.ok(after.eye.traces.length)
   const actualGap = simulateSignal({ ...modeled, spans: [span(gnd), span({ ...main, ref: '' })] }, candidate, mode, false)
   assert.equal(actualGap.decision, 'unknown')
+  assert.equal(actualGap.status, 'PARTIAL')
+  assert.ok(actualGap.reasonCodes.includes('RETURN_UNCONFIRMED'))
   assert.equal(actualGap.usbReturn.boardMesh.uncoveredMm, 9)
 })

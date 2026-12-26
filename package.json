@@ -1,14 +1,17 @@
 {
   "name": "pcb-differential-assistant",
-  "version": "0.9.2",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
     "build:cli": "node build.mjs --cli-only",
     "build:models": "node scripts/build-model-site.mjs",
-    "codex:bridge": "node cli/codex-bridge.mjs",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "agent:bridge": "node cli/codex-bridge.mjs"
   },
-  "devDependencies": { "esbuild": "0.24.2", "jszip": "3.10.1" }
+  "devDependencies": {
+    "esbuild": "0.24.2",
+    "jszip": "3.10.1"
+  }
 }

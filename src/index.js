@@ -1,10 +1,18 @@
-export function activate() {}
+import { startAgentBridge } from './codex-start.mjs'
+import { boardReportPanelId } from './board-locate.mjs'
+
+export function activate() { void startAgentBridge(eda) }
 
 async function openPanel(page, id, title) {
+  if (id !== 'simulation-model-library' && id !== 'power-analysis') void startAgentBridge(eda)
   try {
-    const shown = await eda.sys_IFrame.openIFrame(page, 960, 620, id, {
+    if ((id === boardReportPanelId || id === 'power-analysis') && await eda.sys_IFrame.isIFrameAlreadyExist?.(id) &&
+        await eda.sys_IFrame.showIFrame(id)) return
+    const shown = await eda.sys_IFrame.openIFrame(page, 1100, 720, id, {
       title,
       maximizeButton: true,
+      minimizeButton: true,
+      minimizeStyle: 'collapsed',
       grayscaleMask: true,
     })
     if (shown === false && !(await eda.sys_IFrame.showIFrame(id))) throw new Error('无法打开扩展窗口。')
@@ -14,15 +22,15 @@ async function openPanel(page, id, title) {
 }
 
 export function openBoardReport() {
-  return openPanel('/iframe/board-report.html', 'whole-board-report', '整板仿真报告')
-}
-
-export function openSignals() {
-  return openPanel('/iframe/screening.html', 'signal-screening', '高速信号初筛')
+  return openPanel('/iframe/board-report.html', boardReportPanelId, 'SI 信号完整性')
 }
 
 export function openModelSettings() {
-  return openPanel('/iframe/ai-models.html', 'ai-model-settings', 'AI 模型与 API')
+  return openPanel('/iframe/ai-models.html', 'ai-model-settings', 'AI 模型设置')
+}
+
+export function openPower() {
+  return openPanel('/iframe/power.html', 'power-analysis', 'PI 电源完整性')
 }
 
 export function openModelLibrary() {

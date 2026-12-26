@@ -32,6 +32,7 @@ export function hdmiEndpointCheck(endpoint, mode) {
   const { ref } = endpoint
   const name = `${ref} ${spec.name}`
   const documented = `${name} 原厂公开支持至 1080p${spec.documentedHz}${spec.maxTmdsMHz ? '，TMDS 时钟上限 ' + spec.maxTmdsMHz + ' MHz' : ''}。`
+  if (mode.link === 'frl') return { decision: 'fails', reason: documented + ' 该接口的公开规格为 TMDS，未提供 FRL。', source: spec.source }
   const overResolution = mode.width > spec.maxWidth || mode.height > spec.maxHeight
   const overTmds = spec.maxTmdsMHz && mode.tmdsCharacterMHz > spec.maxTmdsMHz
   const overRefresh = spec.maxTmdsMHz ? mode.refreshHz > spec.documentedHz :

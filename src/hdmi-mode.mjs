@@ -28,8 +28,37 @@ function reducedBlankingClock(width, height, hz) {
   return Math.floor((width + 80) * (height + verticalBlank) * hz / 1000) / 1000
 }
 
+// HDMI 2.1 FRL rates, in SCDC FRL_Rate code order. Net video throughput also
+// depends on packet overhead, blanking, audio and DSC.
+export const hdmiFrlModes = Object.freeze([[3, 3], [3, 6], [4, 6], [4, 8], [4, 10], [4, 12]]
+  .map(([lanes, laneGbps], index) => Object.freeze({
+    id: 'frl' + (index + 1), link: 'frl', supported: true, lanes, laneGbps, wireGbps: lanes * laneGbps,
+    nyquistMHz: laneGbps * 500, label: 'FRL' + (index + 1) + ' · ' + lanes + ' × ' + laneGbps + ' Gb/s · ' +
+      lanes * laneGbps + ' Gb/s',
+  })))
+
+export function hdmiLanes(mode) {
+  return mode?.link === 'frl' ? ['D0', 'D1', 'D2', 'CLK'].slice(0, mode.lanes) : ['CLK', 'D0', 'D1', 'D2']
+}
+
+export function hdmiLaneLabel(lane, mode) {
+  return mode?.link === 'frl' ? 'Lane ' + ({ D0: 0, D1: 1, D2: 2, CLK: 3 })[lane] : lane
+}
+
+export const isHdmiClock = (lane, mode) => lane === 'CLK' && mode?.link !== 'frl'
+
 export function resolveHdmiMode(options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('档位设置须为对象。')
+  if (options.frl !== undefined && options.transport !== undefined && options.transport !== 'frl') {
+    throw new Error('FRL 档位须选择 FRL 传输方式。')
+  }
+  if (options.transport === 'frl' || options.frl !== undefined) {
+    const frl = options.frl ?? 'frl1'
+    const match = hdmiFrlModes.find(item => item.id === frl)
+    if (!match) throw new Error('请选择 FRL1 至 FRL6。')
+    return match
+  }
+  if (options.transport !== undefined && options.transport !== 'tmds') throw new Error('请选择 TMDS 或 FRL。')
   const { resolution = '1080p', refreshHz = 60, color = 'rgb', depth = 8, pixelClockMHz } = options
   if (!Object.hasOwn(resolutions, resolution) || !Object.hasOwn(colorFormats, color) ||
       !Number.isFinite(refreshHz) || refreshHz < 20 || refreshHz > 1000 || ![8, 10, 12].includes(depth)) {
@@ -64,14 +93,15 @@ export function resolveHdmiMode(options = {}) {
 
 export const defaultHdmiMode = Object.freeze(resolveHdmiMode())
 
-export function hdmiComparisonModes({ color = 'rgb', depth = 8 } = {}) {
+export function hdmiComparisonModes({ color = 'rgb', depth = 8, transport } = {}) {
+  if (transport === 'frl') return [...hdmiFrlModes]
   return [['720p', 60], ['1080p', 30], ['1080p', 60], ['1080p', 120], ['1440p', 60], ['1440p', 144],
     ['4k', 30], ['4k', 60], ['4k', 120], ['8k', 60]]
     .map(([resolution, refreshHz]) => resolveHdmiMode({ resolution, refreshHz, color, depth }))
 }
 
-export function hdmiPortDecision(channels) {
+export function hdmiPortDecision(channels, mode) {
   if (channels.some(channel => channel.decision === 'fails')) return 'fails'
-  if (channels.some(channel => channel.decision === 'unknown') || channels.length !== 4) return 'unknown'
+  if (channels.some(channel => channel.decision === 'unknown') || channels.length !== hdmiLanes(mode).length) return 'unknown'
   return channels.some(channel => channel.decision === 'conditional') ? 'conditional' : 'works'
 }

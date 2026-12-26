@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import test from 'node:test'
 import { fetchPartEvidence } from '../cli/part-model-source.mjs'
-import { createCodexBridge } from '../cli/codex-bridge.mjs'
+import { createAgentBridge } from '../cli/codex-bridge.mjs'
 import { renderModelSite } from '../scripts/build-model-site.mjs'
 import { builtinPartModels, reviewedPartModels, expandedPartModels } from '../src/part-model-catalog.mjs'
 import { partEvidenceInstructions, readKemetCapacitor, seriesRequest, verifySeries, verifyExtractedModel } from '../src/part-model-evidence.mjs'
@@ -154,7 +154,7 @@ test('PDF retrieval stays on the official manufacturer URL and extracts bounded 
 test('bridge serves public source without a Codex login and forwards only grounded text extraction', async t => {
   const runtime = { status: async () => ({ connected: true }),
     infer: async job => (assert.equal(job.task, 'part-model'), JSON.stringify(answer)) }
-  const server = createCodexBridge(runtime, undefined, async payload => {
+  const server = createAgentBridge(runtime, undefined, async payload => {
     assert.deepEqual(payload, { maker: 'ti', mpn })
     return evidence
   })
@@ -168,8 +168,8 @@ test('bridge serves public source without a Codex login and forwards only ground
   assert.equal((await post('/part-source', query, false)).status, 403)
   assert.deepEqual(await (await post('/part-source', query)).json(), evidence)
   const input = { ...query, rows: evidence.rows, pads: { signal: '1', ground: '2' } }
-  assert.equal((await post('/pcb', { model: 'auto', task: 'part-model', input: JSON.stringify({ ...input, netlist: [] }) })).status, 400)
-  const result = await post('/pcb', { model: 'auto', task: 'part-model', input: JSON.stringify(input) })
+  assert.equal((await post('/agent/pcb', { agent: 'dsh', model: 'auto', task: 'part-model', input: JSON.stringify({ ...input, netlist: [] }) })).status, 400)
+  const result = await post('/agent/pcb', { agent: 'dsh', model: 'auto', task: 'part-model', input: JSON.stringify(input) })
   assert.equal(result.status, 200)
   assert.deepEqual(JSON.parse((await result.json()).text), answer)
 })

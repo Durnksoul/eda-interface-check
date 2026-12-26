@@ -1,4 +1,5 @@
-import { codexBridge, extractPartEvidence, getModelConfig, usesApiKey, canUseModel } from './ai-models.mjs'
+import { interfaceRoot } from './interface-root.mjs'
+import { agentBridge, extractPartEvidence, getModelConfig, providerLabels, usesAgent, usesApiKey, canUseModel } from './ai-models.mjs'
 import { currentBoard, readPcbSnapshot } from './pcb-board.mjs'
 import { applicablePartReference, withPartModelOverride } from './part-model-library.mjs'
 import { legacySavedModels } from './part-model-catalog.mjs'
@@ -6,7 +7,7 @@ import { readKemetCapacitor, seriesRequest, verifySeries, seriesInstructions, pa
 import { matchPartModel, modelAssumptions, officialParts } from './part-model-schema.mjs'
 import { modelOptions, originLabel, readLibrary, refreshModelCatalog, saveLocalModels } from './part-model-store.mjs'
 
-const element = id => document.getElementById('part-model-' + id)
+const element = id => interfaceRoot().getElementById('part-model-' + id)
 let report
 
 export function clearPartModelReport() {
@@ -98,10 +99,10 @@ async function run(current, operation) {
 async function bridge(path, payload) {
   let response
   try {
-    response = await eda.sys_ClientUrl.request(codexBridge.base + path, 'POST', JSON.stringify(payload), {
-      headers: { 'Content-Type': 'application/json', [codexBridge.header]: '1' },
+    response = await eda.sys_ClientUrl.request(agentBridge.base + path, 'POST', JSON.stringify(payload), {
+      headers: { 'Content-Type': 'application/json', [agentBridge.header]: '1' },
     })
-  } catch { throw new Error('资料桥接未连接。请启动 npm run codex:bridge 并允许外部交互。') }
+  } catch { throw new Error('资料桥接未连接。请启动 npm run agent:bridge 并允许外部交互。') }
   const result = await response?.json().catch(() => null)
   if (!response?.ok) throw new Error(result?.error || '原厂资料未能核对。')
   return result
@@ -209,11 +210,11 @@ async function openLookup(current, part, pin, query, legacy) {
         fields.className = 'field-grid'
         const url = field(fields, ['coilcraft','vishay','murata'].includes(query.maker) ? '原厂 PDF 链接（必填）' : '原厂 PDF 链接（可选）', 'url')
         const key = !direct && usesApiKey(config.provider) ?
-          field(fields, '本次 API Key', 'password', document.getElementById('identify-key')?.value ?? '') : null
+          field(fields, '本次 API Key', 'password', '') : null
         const destination = document.createElement('p')
         destination.className = 'field-note'
         destination.textContent = direct ? '可按完整料号直接读取并核对 KEMET 的规格书。' : '资料从 ' + officialParts[query.maker].label + ' 获取，由 ' +
-          (config.provider === 'codex' ? 'Codex' : new URL(config.base).host) + ' 的 ' + config.model + ' 提取。'
+          (usesAgent(config.provider) ? providerLabels[config.provider] : new URL(config.base).host) + ' 的 ' + config.model + ' 提取。'
         wrap.append(fields, destination, button(direct ? '同意联网，核对原厂规格书' : '同意联网，使用 AI 补模', () => run(current, async () => {
           const credential = key?.value.trim()
           if (!direct && !canUseModel(config, credential)) throw new Error('请填入本次 API Key 或在 AI 模型中设置可用模型。')

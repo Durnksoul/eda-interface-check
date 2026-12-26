@@ -3,13 +3,17 @@
     <form id="hdmi-pair-form" class="impedance-card">
       <fieldset id="hdmi-pair-fields" disabled>
         <div class="field-grid">
+          <label>传输方式<select id="hdmi-transport"><option value="tmds">HDMI TMDS</option><option value="frl">HDMI 2.1 FRL</option></select></label>
+          <label id="hdmi-frl-field" hidden>FRL 档位<select id="hdmi-frl-mode"></select></label>
+        </div>
+        <div class="field-grid" id="hdmi-video-fields">
           <label>分辨率<select id="hdmi-resolution"></select></label>
           <label>刷新率<select id="hdmi-refresh-rate"></select></label>
           <label id="hdmi-custom-refresh-field" hidden>自定义刷新率（Hz）<input id="hdmi-custom-refresh" type="number" min="20" max="1000" step="any" value="60"></label>
           <label>颜色格式<select id="hdmi-color-format"><option value="rgb">RGB / 4:4:4</option><option value="y420">YCbCr 4:2:0</option></select></label>
           <label>色深<select id="hdmi-color-depth"><option value="8">8-bit</option><option value="10">10-bit</option><option value="12">12-bit</option></select></label>
         </div>
-        <details class="hdmi-timing">
+        <details class="hdmi-timing" id="hdmi-timing">
           <summary>输入 EDID 像素时钟</summary>
           <label class="hdmi-clock-field">像素时钟（MHz）<input id="hdmi-pixel-clock" type="number" min="0.001" max="16000" step="any" placeholder="留空使用档位预设"></label>
         </details>

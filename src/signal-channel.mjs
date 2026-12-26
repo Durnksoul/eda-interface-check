@@ -1,3 +1,5 @@
+import { calculationStatus, partialVerdict } from './result-status.mjs'
+import { sdModeForSignal } from './microsd-profile.mjs'
 import { compileChannelModels } from './channel-models.mjs'
 import { makeEye, prepare, transfer } from './hdmi-channel.mjs'
 import { appendLoadedLine, channelCases, isPowerReference, localizedLoads, referenceLine, returnCoverage,
@@ -6,6 +8,7 @@ import { differentialFactor, lineParameters } from './stackup-channel.mjs'
 import { estimateUsbReturnPadNetwork, evaluateUsbReturnPaths } from './usb-return-path.mjs'
 import { prepareUsbNetwork, usbNetworkCoverage, usbNetworkResponse } from './usb2-network.mjs'
 import { dphyRatingsFromNetlist } from './signal-components.mjs'
+import { usb2OperatingProfile } from './signal-endpoint-profiles.mjs'
 import { solveUsbReturnMesh } from './usb-return-solve.mjs'
 
 const db = pair => 20 * Math.log10(Math.max(1e-10, Math.hypot(...pair)))
@@ -21,13 +24,18 @@ const dphyOverRate = (endpoints, mode) => endpoints.filter(item => Number.isFini
 const dphyRateReason = ({ ref, model, maxLaneMbps }) => `${ref} ${model} 最高 ${maxLaneMbps / 1000} Gb/s/通道。`
 const dphyRateVerdict = '预计不能用（超过端点速率）'
 
-export function signalAnalysisFailure(error, candidate, mode, components) {
+export function signalAnalysisFailure(error, candidate, mode, components, stage = 'MISSING_ROUTE') {
+  const usb = candidate.protocol === 'usb2' && (candidate.operatingProfile ?? usb2OperatingProfile(components, candidate.nets))
+  if (usb?.usbModes && !usb.usbModes.includes(mode.id)) return { mode, decision: 'fails', verdict: dphyRateVerdict, status: 'FAIL', reasonCodes: ['ENDPOINT_RATE'],
+    detail: usb.reason, limits: [], conditions: [], problems: [usb.reason] }
   const detail = String(error?.message || error)
   const endpoints = dphyRatingsFromNetlist(candidate, components)
   const overRate = dphyOverRate(endpoints, mode)
   const problems = overRate.map(dphyRateReason)
-  const result = { mode, decision: overRate.length ? 'fails' : 'unknown',
-    verdict: overRate.length ? dphyRateVerdict : signalVerdicts.unknown, detail, limits: [detail], problems }
+  const result = { mode, status: overRate.length ? 'FAIL' : 'INSUFFICIENT',
+    reasonCodes: [overRate.length ? 'ENDPOINT_RATE' : error?.missingSeries ? 'MISSING_MODEL' : stage],
+    decision: overRate.length ? 'fails' : 'unknown',
+    verdict: overRate.length ? dphyRateVerdict : signalVerdicts.unknown, detail, stage, limits: [detail], problems }
   if (error?.missingSeries) result.unmodeledPads = [{ ref: error.missingSeries, reason: 'series' }]
   return overRate.length ? { ...result, dphy: { endpoints, overRate, requestedLaneMbps: mode.rateMHz,
     pcbDecision: 'unknown', reason: problems.join(' ') } } : result
@@ -103,14 +111,16 @@ function solveCase(channel, scenario, candidate, mode, target, plotData, edgePs,
     }
     return external.wrap(forward, stress, frequency, ending, reverse !== external.reverseForward)
   }
-  const cmos = candidate.protocol === 'rgmii'
+  const sd = candidate.protocol === 'microsd'
+  const cmos = candidate.protocol === 'rgmii' || sd
+  const reverse = sd && mode.reverse
   const f = mode.frequencyMHz * 1e6
   const termination = cmos ? { sourceOhms: stress ? 38 : 24, loadF: (stress ? 8 : 4) * 1e-12 } :
     stress ? { sourceOhms: 0.9 * target, loadOhms: 1.1 * target } : undefined
-  const response = responseAt(f, channel.legs && !external ? undefined : termination)
+  const response = responseAt(f, channel.legs && !external ? undefined : termination, reverse)
   const loss = -db(response.s21)
   const reflection = db(response.s11)
-  const harmonic = mode.waveform === 'clock' ? responseAt(3 * f, termination) : null
+  const harmonic = mode.waveform === 'clock' ? responseAt(3 * f, termination, reverse) : null
   const clockHarmonicLossDb = harmonic ? -db(harmonic.voltage ?? harmonic.s21) : null
   const ui = mode.rateMHz ? 1e-6 / mode.rateMHz : null
   const risePs = edgePs ?? mode.edgePs?.[candidate.protocol === 'usb2' ? 0 : Number(stress)] ??
@@ -124,10 +134,10 @@ function solveCase(channel, scenario, candidate, mode, target, plotData, edgePs,
     return cache.get(frequency)
   }
   const forward = { ...timing, ...(channel.legs || external ? { delay: channel.delay + (external?.delay ?? 0) } : {}),
-    ...(eyeCache ? { sampleResponse: f => eyeResponse(f, false) } : channel.legs || external ? { sampleResponse: f => responseAt(f, termination) } : {}) }
-  const eye = evaluateEye ? makeEye(prepared, forward, target, termination) : null
+    ...(eyeCache ? { sampleResponse: f => eyeResponse(f, false) } : channel.legs || external ? { sampleResponse: f => responseAt(f, termination, reverse) } : {}) }
+  const eye = evaluateEye ? makeEye(reverse ? reversed : prepared, forward, target, termination) : null
   // With matched ends the passive reciprocal channel has the same S21 in both directions.
-  const reverseEye = eye && candidate.protocol === 'usb2' ? (termination || external ?
+  const reverseEye = eye && (candidate.protocol === 'usb2' || sd && mode.bidirectional) ? (termination || external ?
     makeEye(reversed, { ...forward, plotData: false,
       ...(eyeCache ? { sampleResponse: f => eyeResponse(f, true) } :
         channel.legs || external ? { sampleResponse: f => responseAt(f, termination, true) } : {}) }, target, termination) : eye) : null
@@ -331,24 +341,28 @@ function simulateChannel(layout, candidate, mode, plotData, models) {
     ` 的参考层未找到可核对的地铜（${unconfirmedGround.map(item => item.reference).join('、') || '支线参考层'}）。`
   const timingReason = usbTiming ? `按${layout.network ? '每线全部铜线和过孔的长度上界' : '主线、过孔和最长支线'}估算往返时延约 ${usbTiming.roundTripPs.toFixed(0)} ps，` +
     `占此档最快边沿的 ${(100 * usbTiming.edgeFraction).toFixed(1)}%。` : ''
-  const pcbLimits = [
-    [referenceUnresolved && !usbShortEstimate && !meshCoversReturn, meshCases ?
+  const constraints = [
+    ['RETURN_UNCONFIRMED', referenceUnresolved && !usbShortEstimate && !meshCoversReturn, meshCases ?
       [uncovered > groundThresholdMm ? `还有 ${uncovered.toFixed(2)} mm 走线缺可核对的参考铜。` : '', meshDetail].filter(Boolean).join(' ') :
       groundReason + (usbTiming ?
       (meshDetail ? ' ' + meshDetail : timingReason + (remotePaths.length ? '缺换层点到地的高频回流模型。' :
         '缺可核对的高频回流路径。')) : `未确认长度超过 ${groundThresholdMm.toFixed(2)} mm 门限。`)],
-    [allVias.some(via => via.returnDistance === null && via.antipad === null),
+    ['VIA_GEOMETRY', allVias.some(via => via.returnDistance === null && via.antipad === null),
       '有换层过孔缺少可核对的回流孔和避空。'],
-    [!usb2 && !meshCoversReturn && allVias.some(via => via.returnVerified === false),
+    ['RETURN_UNCONFIRMED', !usb2 && !meshCoversReturn && allVias.some(via => via.returnVerified === false),
       '有信号换层的两参考面之间缺可核对的高频回流。'],
-    [layout.loading.length, '这些中途焊盘或器件缺少寄生模型：' + layout.loading.join('、') + '。'],
-    [joints.some(joint => joint.mismatched), '差分两侧串联器件数值不同，缺少模式转换模型。'],
-    [layout.sharedSataWithoutEndpoint, 'USB/SATA 复用网络未接到可确认的 SATA 接口。'],
-    [mode.highRate && !dphy, '此高速档位需要收发器均衡和器件、过孔的详细模型。'],
-    [mode.lanes > 1, `此档位需要 ${mode.lanes} 条数据通道，当前只复核了所选通道。`],
-  ].filter(([applies]) => applies).map(([, reason]) => reason)
+    ['MISSING_MODEL', layout.loading.length, '这些中途焊盘或器件缺少寄生模型：' + layout.loading.join('、') + '。'],
+    ['MODE_CONVERSION', joints.some(joint => joint.mismatched), '差分两侧串联器件数值不同，缺少模式转换模型。'],
+    ['MISSING_ENDPOINT', layout.sharedSataWithoutEndpoint, 'USB/SATA 复用网络未接到可确认的 SATA 接口。'],
+    ['MISSING_HIGH_RATE_MODEL', mode.highRate && !dphy, '此高速档位需要收发器均衡和器件、过孔的详细模型。'],
+    ['MISSING_LANES', mode.lanes > 1, `此档位需要 ${mode.lanes} 条数据通道，当前只复核了所选通道。`],
+  ].filter(([, applies]) => applies)
+  const pcbLimits = constraints.map(([, , reason]) => reason)
+  const reasonCodes = [...new Set(constraints.map(([code]) => code))]
   const dphyLimits = dphy && !overRate.length ? (missingEndpoint.length ? missingEndpoint :
     mode.highRate ? ['缺该档位的收发端高频模型。'] : []) : []
+  if (dphyLimits.length) reasonCodes.push(missingEndpoint.length ? 'MISSING_ENDPOINT' : 'MISSING_HIGH_RATE_MODEL')
+  if (overRate.length) reasonCodes.push('ENDPOINT_RATE')
   const limits = [...pcbLimits, ...dphyLimits]
   const maskFailed = !passesEye(eye) || !passesEye(stress.reverseEye) || meshChecks.some(item => item.height < 0.70 || item.width < 0.55)
   const nominalPass = passesEye(typical.eye) && passesEye(typical.reverseEye)
@@ -375,6 +389,12 @@ function simulateChannel(layout, candidate, mode, plotData, models) {
   ].filter(([applies]) => applies).map(([, reason]) => reason)
   const problems = [...endpointProblems, ...boardProblems]
   const conditions = [...(layout.conditions ?? []), ...(external?.conditions ?? [])]
+  if (mode.id === 'low' && candidate.operatingProfile?.usbModes?.includes('low')) {
+    conditions.push('低速档需由主机模式及所连接设备确认。')
+  }
+  if (candidate.protocol === 'microsd') conditions.push(mode.voltage === 1.8 ?
+    'UHS-I 需要 4 位数据总线，主机与卡须支持所选档和 1.8 V I/O 切换。卡座 VDD 按卡的供电要求核对。' :
+    '主机与卡须支持所选时钟及 3.3 V 信号电平。')
   for (const item of series.filter(item => item.type === 'L')) {
     conditions.push(item.ref + ' 按理想串联电感 ' + Number((item.value * 1e9).toPrecision(5)) +
       ' nH 估算，需确认工作频带低于自谐振频率且损耗可忽略。')
@@ -436,16 +456,14 @@ function simulateChannel(layout, candidate, mode, plotData, models) {
   const sweepEndMHz = 3 * mode.frequencyMHz
   const sweep = plotData ? Array.from({ length: 121 }, (_, i) => {
     const frequencyMHz = sweepStartMHz * (sweepEndMHz / sweepStartMHz) ** (i / 120)
-    const sample = stress.responseAt(frequencyMHz * 1e6)
+    const sample = stress.responseAt(frequencyMHz * 1e6, undefined, mode.reverse)
     return { frequencyMHz, s21: db(sample.s21), s11: db(sample.s11) }
   }) : undefined
   const verdict = overRate.length ? dphyRateVerdict :
-    decision === 'unknown' && usbTiming && !usbShortEstimate && limits.length === 1 ?
-      '回流未确认，暂无法判断能否使用' :
-      decision === 'conditional' && meshCoversReturn && !marginal && !external ? signalVerdicts.works :
-        decision === 'fails' && external ? '预计不能用（按所选通道模型）' : signalVerdicts[decision]
+    decision === 'unknown' ? partialVerdict(reasonCodes) :
+      decision === 'fails' && external ? '预计不能用（按所选通道模型）' : signalVerdicts[decision]
   const pcbDecision = pcbLimits.length ? 'unknown' : copperFailed ? 'fails' : marginal ? 'conditional' : 'works'
-  return { decision, verdict, mode, targetOhms: target, ...(external ? { usesExternalModels: true } : {}),
+  return { decision, verdict, status: calculationStatus(decision, Number.isFinite(loss)), reasonCodes, mode, targetOhms: target, ...(external ? { usesExternalModels: true } : {}),
     endpoints: layout.endpoints, lengthMm: channel.lengthMm, pLengthMm, nLengthMm,
     ...(dphy ? { dphy: { endpoints: dphyEndpoints, requestedLaneMbps: mode.rateMHz, overRate, pcbDecision,
       ...(knownOperatingRate ? { operatingProfile: profile } : {}),
@@ -470,13 +488,17 @@ function simulateChannel(layout, candidate, mode, plotData, models) {
 }
 
 export function simulateSignal(layout, candidate, mode, plotData = true, models) {
+  if (candidate.operatingProfile?.usbModes && !candidate.operatingProfile.usbModes.includes(mode.id)) {
+    return signalAnalysisFailure(new Error(candidate.operatingProfile.reason), candidate, mode, [])
+  }
+  if (candidate.protocol === 'microsd') mode = sdModeForSignal(mode, candidate.role, candidate.sd?.wire)
   if (!layout.orientations) return simulateChannel(layout, candidate, mode, plotData, models)
   const outcomes = layout.orientations.map(({ orientation, layout: route, detail, missingSeries }) => {
     try {
       if (!route) throw new Error(detail)
       return { orientation, ...simulateChannel(route, candidate, mode, plotData, models) }
     } catch (error) {
-      return { orientation, mode, decision: 'unknown', verdict: signalVerdicts.unknown,
+      return { orientation, mode, status: 'INSUFFICIENT', reasonCodes: [missingSeries ? 'MISSING_MODEL' : 'MISSING_ROUTE'], decision: 'unknown', verdict: signalVerdicts.unknown,
         ...(missingSeries ? { unmodeledPads: [{ ref: missingSeries, reason: 'series' }] } : {}),
         limits: [String(error?.message || error)], conditions: [], problems: [] }
     }
@@ -495,7 +517,10 @@ export function simulateSignal(layout, candidate, mode, plotData = true, models)
     sections: alternate.sections, sweep: alternate.sweep, sweepStartMHz: alternate.sweepStartMHz,
     sweepEndMHz: alternate.sweepEndMHz, targetOhms: alternate.targetOhms,
   }))
-  return { ...display, decision, verdict, displayOrientation: display.orientation, orientations,
+  const status = calculationStatus(decision, outcomes.some(item => Number.isFinite(item.lossDb)))
+  const reasonCodes = [...new Set(ranked.flatMap(item => item.reasonCodes ?? []))]
+  return { ...display, decision, verdict: status === 'PARTIAL' ? partialVerdict(reasonCodes) : verdict,
+    status, reasonCodes, displayOrientation: display.orientation, orientations,
     ...(alternates.length ? { alternatePlot: alternates[0] } : {}),
     ...(alternates.length > 1 ? { alternatePlots: alternates } : {}) }
 }

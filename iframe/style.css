@@ -174,3 +174,8 @@ footer { position: sticky; bottom: 0; border-top: 1px solid var(--line); }
   .inventory { border-bottom: 1px solid var(--line); border-right: 0; }
   #model-detail { padding: 16px; }
 }
+
+#timing-report details, #timing-settings {padding:8px 10px; margin-block:6px; border:1px solid var(--line); border-radius:6px}
+#timing-report summary, #timing-settings summary {cursor:pointer;font-weight:600}
+#timing-settings input {width:80px}
+#timing-settings label {display:inline-flex;gap:6px;align-items:center;margin:6px}

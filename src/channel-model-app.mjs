@@ -1,6 +1,7 @@
+import { interfaceRoot } from './interface-root.mjs'
 import { modelFileLimit, parseTouchstone, readIbis } from './model-file.mjs'
 
-const get = id => document.getElementById('external-' + id)
+const get = id => interfaceRoot().getElementById('external-' + id)
 let scope, changed
 let fixture, receiver
 let readVersion = 0

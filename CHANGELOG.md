@@ -1,5 +1,142 @@
 # 版本记录 · Changelog
 
+## v1.0 · 首个公测版 / First public beta
+
+- 相比上个公开包 v0.8，增加整板 SI 风险定位与打样建议、PI 压降和地回流、PDN 估算、原厂查册缓存、三种本机 Agent 和可选 API。无需联网即可执行板内初筛。
+- 相比最后的内测 v0.9.20，五入口收为 SI 信号完整性、PI 电源完整性、AI 模型设置、仿真模型库。SI 合并整板与接口，PI 分开直流与阻抗，增加本板缺失候选。保持 UUID。未新增精度认证。
+- Compared with v0.8, this beta adds board-level SI and PI workflows, risk navigation, optional Agents and cached datasheet lookup. Since v0.9.20, four direct entries replace five and a local model-gap view is available.
+
+### 版本索引 / Version map
+
+| 统一名称 | 原编号 | 范围 |
+|---|---|---|
+| 内测 A · 接口与模型 | 早期至 v0.8.18 | SI 通道与模型接入。历史公开标签 v0.8 对应 v0.8.18，原下载不变 |
+| 内测 B · 整板与 AI | v0.9 系列至 v0.9.15 | 整板 SI、定位、桥接与模型选择 |
+| 内测 C · 电源分析 | v0.9.16–v0.9.20 | PI、回流、负载与查册 |
+| 公测 1.0 | v1.0，清单 1.0.0 | 四入口工作流 |
+
+旧代号按阶段归档，以下保留原始编号、实际公开情况和逐版变更。后续本地测试 v1.0.1 起，下一公开标签拟为 v1.1。Historical IDs and downloads stay intact.
+
+## 内测历史 / Internal testing archive
+
+## v0.9.20（本地测试版 · Local test build）
+
+- 增加「联网查册并初筛」及「联网查册与 AI 评估」。仅在点击联网按钮且启用自动负载时查询。先查内置和本机，按厂商与完整料号去重。查询只把料号发往支持的原厂路径，PDF 在本机解析，固定表格提取无需模型调用。每轮最多 16 种新料号，明确未命中在当前面板缓存 10 分钟。
+- 提取可核对的订货号、封装、引脚、工作电压、典型和上限电流、页码及来源，保存至仿真模型库的本机库。只支持可提取文本且表格能明确核对的资料。TI、ST、Nexperia、onsemi 可尝试规则地址，实际联网回归覆盖 TI 三种订货号。静态电流不含外部负载，未覆盖器件不推算电流。
+- 唯一连接器且电压、地脚均明确时按该连接器输入假设自动生成单器件场景。其他情况可一键填入单器件参数，保留已有手动场景。自动单路径不等于全网联合求解。新增匿名电流小计，手册原文不发给 AI。
+- 内置工况仅多选项请求 AI，复用已验选值。面板内相同模型和相同报告摘要复用解读。初次联网查册需要更新本版内置助手、允许外部交互、安装 Poppler 并使 pdftotext 在助手的 PATH 中。完全离线时直接复用本机记录。
+- Adds opt-in manufacturer PDF lookup, exact order/package and power-pin checks, reusable local PI records, per-part scenario estimates and cached AI choices. Text PDFs only. Live lookup tested with three TI parts. Update the bundled helper and provide Poppler pdftotext for first lookup.
+
+## v0.9.19（本地测试版 · Local test build）
+
+- 整板 PI 支持根据已核对的器件手册和网表估算工作电流。支持 EA3036CQBR、STM32F407ZGT6、ESP32-D0WD-V3 组合及匹配的 Flash、SRAM、IMU 和串口器件。按完整料号和实连端点校验，默认启用，手动负载优先。不是任意板通用的在线手册检索器。
+- 联网时增加一次 pi-current 工况选择，使用新版内置助手或 API。旧助手不支持时回退手册默认工况，仍可联网解读。更新助手后如旧进程仍在运行请注销 Windows 再登录。仅传已匹配的料号、工况表和编号摘要。输入电流均从手册选项校验，来源和缺项见报告。
+- 代表性端点独立计算，串联的 10 Ω 模拟滤波电阻纳入指定工况。对已知负载按 90% 假设效率折算 5 V 输入，外接板、卡、灯及其他未知负载不自动计入。上游与下游不能重复累计，自动代表路径不参与手工共地合并。
+- 保留原残差判据，增加大网格求解迭代上限。CLI power-board 可传 autoLoads 和 choices，power-nets 返回候选工况。
+- Adds validated datasheet operating points for a matched EA3036C / STM32F407 / ESP32 topology. Optional AI selection needs the updated bridge or API. Existing bridges retain local defaults and AI review. Estimates are representative scenarios, not measured currents or full simultaneous multi-port solutions.
+
+## v0.9.18（本地测试版 · Local test build）
+
+- 相比 v0.9.17，加入标准圆形和槽形镀铜通孔焊盘，按孔周长、孔铜厚度和层叠计算孔壁电阻。通孔端点取首个有效铜层，缺尺寸、偏心孔、特殊逐层焊盘及重复引脚端点仍有限制。
+- 补充端点附近短直线截面电流、定位和 IPC-2221 经验式 10℃ 温升参考值（Renesas ISL28022 数据表式 20）。不代表热场求解，未覆盖的分支不能据此判断。
+- 新增整板 PI 本地扫描与联网 AI 评估。先逐路分析，保留同时工作的负载，再点整板评估。复用同一轮铜形和相同解，合并端点与参数相同的地回流。无负载时只扫描电源候选。联网按需发送编号和统计摘要，使用现有 Agent 或 API，需要外部交互权限。无需更新助手。
+- Adds plated round and slot pads, short section checks, shared ground scenarios, offline supply inventory and optional anonymized AI review. CLI operation power-board accepts boardId and scenarios. No automatic load inference or full thermal solve.
+
+## v0.9.17（本地测试版 · Local test build）
+
+- 修复点注流导致网格越细、焊盘电流密度越高的问题。选中焊盘和过孔接触区按等电位处理。端点周围细化，大面积铜皮保留粗网格。
+- 铜面改为按约 0.5 mm 分区的损耗等效密度，过孔显示孔壁平均密度。增加部分长直线的中段压降和截面平均密度，仅显示无同层覆铜且可取样的水平或垂直线段，最多 12 段。附近有并联铜形时截面值仅供参考。
+- 通过嘉立创 CLI 复核两条 FPC 电源通道。网格对比及直线解析核对不代表实物精度。多层通孔焊盘跨层导通尚未计入。离线运行，无需更新助手。
+- Replaces point contacts with finite electrodes, refines the DC mesh near ports and reports regional RMS density, via wall density and selected straight-section checks. Layout checks only, no physical measurements.
+
+## v0.9.16（本地测试版 · Local test build）
+
+- 新增「电源完整性分析」。选供电和负载焊盘，填写电压、电流，按层叠、走线、铺铜和孔铜估算直流压降、铜损和电流集中位置。可选地回流、定位放大并导出 JSON。供电侧单独计算时不判整回路通过。
+- 可选 1 kHz 至 100 MHz 集中参数 PDN 扫频。目标阻抗取允许压降除以阶跃电流。按同网直连电容标称值和用户设定的 ESR、ESL、回路电感估算。未提取分布电感、稳压器动态或热场。
+- 单电源单负载，端点需为单层焊盘。网格可能遗漏细缝，接近预算时需细化对比。跨网器件不自动串接。仅需嘉立创 EDA 专业版，离线计算，无需安装或更新助手。
+- Adds offline, single-load DC drop estimates, optional return path, current density locations and JSON export. Optional lumped PDN sweep uses nominal capacitors and assumed parasitics. CLI operations are power-nets and analyze-power. No thermal or distributed AC solver.
+
+## v0.9.15（本地测试版 · Local test build）
+
+- 相比 v0.9.13，合并原计划至 v0.9.16 的三项工作。沿用原有助手。高速信号初筛选中已匹配的存储器后点「总线时序与分档」。支持指定 ISSI SRAM、Microchip EPROM、Winbond SPI Flash 和 ISSI SDR SDRAM。列出组内时延差、长度差、建立与保持余量、理论上限和分档结论。条件和范围见 MODEL-CATALOG.md。
+- 整板深入计算选中任一存储线，会额外核对同组端点时延，不额外计作逐线频响。CLI 的 analyze-memory 支持可选 timing 参数 setup、hold、output、guard（ns）及 clock（MHz）。
+- 新增跨参考层 GND 路径采样、多邻线同向叠加和独立切换均方根估算。局部自动扫描线宽、间距和回流孔距情景，回流孔仅比较几何面积，不代表高频回流已经验证。5% 和风险分 15 是串扰试算目标，不是协议合规门限。
+- 整板报告可查看优化前后数值并定位；同一面板再次仿真同一板会对比上次的网络与档位，导出 JSON / Markdown。全部试算保持 PCB 只读，未执行自动布线或 DRC。
+- Adds memory timing budgets, local return and coupling checks, independent parameter sweeps and same-panel before/after comparisons. PCB access remains read-only.
+
+## v0.9.13（本地测试版 · Local test build）
+
+- 相比 v0.9.12，AI 模型改用下拉选择，保留自定义 ID、已有选择和 Agent 的 auto。选择后点「保存并使用」才生效。已有 v0.9.12 桥接可继续使用。
+- 日常识别和整板排序优先考虑速度与额度，Codex 推荐 GPT-6-Luna。Agent 选项是预设，不保证每个账号均获授权。API 可读取服务商列表，未匹配时不标推荐。切换选项不会调用模型。
+- Model picker with optional custom IDs and efficiency hints. Existing choices remain active until saved. Agent presets do not verify account entitlements.
+
+## v0.9.12（本地测试版 · Local test build）
+
+- 相比 v0.9.11，Windows x64 桥接安装器及 Node.js 24.14.1 随扩展分发。无需另找 ZIP 或安装系统 Node.js。所选官方 Agent 仍需单独安装及登录。
+- 首次导入后允许外部交互，在「AI 模型 → 本机 Agent 桥接」点击「保存内置助手安装器」。运行保存的 EXE 并确认，回到面板重新检测。安装器未签名，需要 Windows x64 和 .NET Framework 4.x。若旧助手正在运行，注销后重新登录 Windows。只用 API 和本地规则可跳过。
+- 助手写入当前用户 LocalAppData 下 PCB-Signal-Simulator 的版本目录。通过用户启动文件夹的 PCB Signal Simulator Agent 快捷方式随登录启动，监听本机 33785，按需启动 33784。旧版启动脚本迁入应用目录并停用。关闭自启可在 Windows 启动应用中禁用该快捷方式。卸载扩展不会移除助手。
+- 按需检测当前 Agent，成功结果缓存 30 秒，不可用状态缓存 3 秒。重新检测强制刷新全部，模型调用失败后清除对应检测缓存。配置在面板内短时复用，保存和重新聚焦时失效，不缓存临时 API Key。
+- 默认档位只按 ID 或明确的默认档标志选择。走线、过孔、覆铜及计算失败保留具体原因，基础初筛不再按中文文案区分缺项。
+- Windows x64 includes an offline setup executable with Node.js 24.14.1. Save and run it once from AI settings, approve per-user startup and recheck. Install and authenticate the official CLI separately. Agent probes and profile reads are cached. Reports retain geometry and solver errors and use stable mode identifiers.
+
+## v0.9.11（本地测试版 · Local test build）
+
+- 相比 v0.9.10，整板报告、JSON 和 Markdown 增加深入计算覆盖率。按网络去重，区分仅首筛、已取得数值和尝试后未取得数值。另按通道档位分列预计能用、有条件能用、预计不能用、部分算出及数据不足。覆盖率不代表通过率。
+- 保留协议判断 decision，新增 status 和 reasonCodes。板内参数可算但协议条件不全时展示已算项目和缺项。回流模型带有条件时，显示结论与判级一致。仅首筛的未知网络列入打样待确认项。
+- 在整板仿真报告选择深入通道上限后运行。仅首筛时没有深入计算结果。旧版 v0.9.9 Agent 桥接可继续使用，离线不需要桥接。
+- Adds unique-net coverage and per-mode outcomes. Partial numerical results remain visible without claiming protocol compliance. Unchecked signals qualify the prototype recommendation.
+
+## v0.9.10（本地开发阶段，合入 v0.9.11 · Included in v0.9.11）
+
+- 相比 v0.9.9，整板、单通道与 CLI 共用通用通道计算流程。SRAM、SPI Flash 和未知网络复用基础初筛及端点路径计算。整板复用几何与器件数据，去除按中文提示过滤问题的逻辑。
+- 切换服务商或 API 地址时清空临时密钥。补模不再预填识别面板的密钥。
+- Shares channel preparation and basic screening across the board, panel and CLI. Temporary API keys are isolated across destinations and tasks.
+
+## v0.9.9（本地测试版 · Local test build）
+
+- AI 设置提供本机 Agent 桥接和 API。桥接支持 DeepSeek Harness、OpenAI Codex、Claude Code，并区分 CLI 检测和消耗用量的模型测试。
+- API 新增 DeepSeek Chat Completions，保留 OpenAI 两种格式和 Claude Messages。旧独立 ChatGPT 套餐选择回到本地规则，保留既有 API 配置。
+- 高速信号识别、整板计算分配、仿真解读和器件资料提取共用所选配置。Agent 失败时保留本地仿真。
+- Added the three official CLI integrations and direct DeepSeek API support. Existing API profiles are retained and the former standalone plan selection loads in rules-only mode.
+
+## v0.9.8（本地测试版 · Local test build）
+
+- 整板仿真报告顶部新增打样建议、阻断项和关键待确认项。按默认档位判断，可展开依据并查看对应网络。有具体坐标的问题可以跳到 PCB 并放大。
+- 扩展的四个主窗口可用标题栏按钮折叠和恢复。
+- Added a prototype recommendation to the whole-board report and enabled the EDA window's collapse control on the four main panels.
+
+## v0.9.7（本地测试版 · Local test build）
+
+- 新增按实际焊盘和主控端点分组的并行 SRAM、SPI Flash 初筛。地址、数据、读写及片选可按组查看。可逐线或整组计算阻抗、回流覆盖、支路和最短铜线路径时延。
+- 新增「待确认接口」。未覆盖的协议可保留能核对的单线并做基础初筛。AI 候选逐条说明格式、接线证据或专用档位缺项。
+- 按已核对的 USB 端点过滤档位。STM32F407 PA12／PA11 与 CH340K 端点最高显示 12 Mb/s，CLI 同样限制。
+- Added endpoint-verified SRAM/SPI Flash groups, basic screening for unclassified wires, per-candidate AI diagnostics, and endpoint-based USB speed filtering.
+
+## v0.9.6（本地测试版 · Local test build）
+
+- 新增「ChatGPT 套餐」登录卡片。使用官方浏览器授权，从账号读取可选模型，合格 AI 请求使用 ChatGPT Plus／Pro 套餐额度。面板可查看授权状态、管理用量和退出。
+- Windows 账号助手新增独立授权回调和本机加密凭据保存。ChatGPT 套餐入口无需安装 Codex CLI。模拟账号授权与请求已测试，实际套餐用量待用户验证。
+- Added official Sign in with ChatGPT and eligible plan usage, an account model picker, usage management, and Windows-protected local credentials.
+
+## v0.9.5（本地测试版 · Local test build）
+
+- HDMI 初筛新增 HDMI 2.1 FRL1–FRL6，可逐通道、整口和跨档比较。4 通道档将原 TMDS 时钟对作为第 4 个数据通道，并给出插损、眼图和通道时延差。已识别且仅支持 TMDS 的端点会按公开规格判断。
+- 高速信号初筛新增 TF／microSD。按卡座引脚自动识别，支持 SPI、原生 SD 1 位／4 位，逐档核对必要布线、CLK 谐波衰减、CMD／DAT 眼图及相对 CLK 的走线时延。UHS-I 档位仅在 4 位 SD 下开放，并显示 1.8 V I/O、调谐与端点条件。
+- CLI 新增 FRL 传输选择和 microSD 整卡座操作。板内求解可以离线运行。
+- Added HDMI 2.1 FRL1–FRL6 and per-lane or whole-port screening. Added microSD SPI and native 1-bit/4-bit SD, including UHS-I presets, routing checks, and timing estimates. Both can be run through the read-only CLI.
+
+## v0.9.4（本地测试版 · Local test build）
+
+- 「AI 模型与 API」保留账号登录、本地规则和自定义配置。OpenAI 与 Claude 的接口格式集中在自定义 API 页面。
+- 整板报告新增「跳到 PCB 并放大」。画布以问题位置为中心局部缩放，并收起报告窗口。重新打开报告可继续查看原有结果。
+- Consolidated remote API formats under Custom API. Board findings now center and zoom the PCB canvas and hide the report without discarding it.
+
+## v0.9.3（本地测试版 · Local test build）
+
+- 增加 Windows Codex 启动助手。一次设置后，扩展打开时自动唤起本机桥接，已运行的桥接直接复用。
+- 「AI 模型与 API」新增服务搜索、账号登录／API 服务／自定义配置分类和供应商卡片。卡片显示当前使用渠道及 Codex 登录状态，点卡片进入各自设置。
+- Added an on-demand Codex bridge launcher for Windows and a searchable provider catalog with connection status.
+
 ## v0.9.2（本地测试版 · Local test build）
 
 - 整板报告新增「使用当前 Codex」。直接复用官方 CLI 已登录的 ChatGPT 账号，保留扩展中已选的 Codex 模型。仅首筛时点击该入口，深入通道上限会切到默认的 8 条。

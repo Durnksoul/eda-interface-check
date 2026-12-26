@@ -1,0 +1,60 @@
+.model-settings { --select-bg: #e9f3ff; --select-line: #5790cd; --status-bg: #eaf0f7; --status-ready: #176447; }
+@media (prefers-color-scheme: dark) {
+  .model-settings { --select-bg: #263c58; --select-line: #82b8f1; --status-bg: #303d52; --status-ready: #9ce2c2; }
+}
+.model-settings .model-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; background: var(--surface); border-bottom: 1px solid var(--line); padding: 15px 22px; }
+.model-heading h1 { margin-bottom: 3px; }
+.model-heading p, .model-settings p { margin-block: 0; line-height: 1.55; }
+.model-settings main { width: 100%; max-width: 1380px; margin-inline: auto; }
+.model-settings [hidden] { display: none !important; }
+.model-settings .secondary { color: var(--muted); }
+.model-settings :is(button,input,select):focus-visible { outline: 2px solid var(--select-line); outline-offset: 2px; }
+.model-settings input, .model-settings select { display: block; width: 100%; min-width: 0; min-height: 39px; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+.model-settings .search-label { display: block; margin-bottom: 5px; color: var(--muted); }
+.model-settings #search { font-size: 14px; margin-bottom: 16px; }
+.model-settings .provider-layout { display: grid; grid-template-columns: minmax(136px, 170px) minmax(0, 1fr); gap: 20px; }
+.model-settings nav { display: flex; flex-direction: column; gap: 4px; }
+.model-settings nav button { display: flex; gap: 10px; justify-content: space-between; min-height: 41px; text-align: left; border-color: transparent; background: transparent; }
+.model-settings nav button[aria-pressed=true] { background: var(--select-bg); border-color: var(--select-line); font-weight: 650; }
+.model-settings nav span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.model-settings .provider-group + .provider-group { margin-top: 20px; }
+.model-settings .provider-group h2 { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+.model-settings .card-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.model-settings .provider-card { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 11px; align-items: center; padding: 11px 12px; min-height: 74px; white-space: normal; text-align: left; border-radius: 8px; color: var(--ink); }
+.model-settings .provider-card[data-active=true] { border-color: var(--select-line); background: var(--select-bg); }
+.model-settings .provider-mark { display: grid; place-items: center; width: 38px; height: 38px; grid-row: span 2; border-radius: 6px; background: var(--status-bg); color: var(--ink); font-size: 11px; font-weight: 700; }
+.model-settings .provider-card strong { display: block; font-weight: 650; overflow-wrap: anywhere; }
+.model-settings .card-note { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.model-settings .badges { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.model-settings .badge { padding: 1px 6px; border-radius: 4px; background: var(--status-bg); color: var(--muted); font-size: 11px; }
+.model-settings .badge[data-ready=true] { color: var(--status-ready); }
+.model-settings #empty, .model-settings #status { padding-top: 12px; }
+.model-settings #status:empty { display: none; }
+.model-settings .back { margin-bottom: 12px; }
+.model-settings #model-form { padding: clamp(13px, 3vw, 23px); max-width: 820px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.model-settings #detail-title { margin: 0 0 4px; font-size: 19px; }
+.model-settings fieldset { padding: 0; margin: 14px 0 0; border: 0; min-width: 0; }
+.model-settings .connection { margin-bottom: 14px; padding: 10px 12px; background: var(--page); border: 1px solid var(--line); border-radius: 6px; overflow-wrap: anywhere; }
+.model-settings .connection .setting-actions { margin-top: 6px; }
+.model-settings .setting-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 18px; }
+.model-settings .setting-fields label { display: grid; gap: 4px; min-width: 0; }
+.model-settings .setting-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.model-settings .form-actions { margin-top: 16px; }
+.model-settings .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media(max-width: 650px) {
+  .model-settings .provider-layout { grid-template-columns: 1fr; gap: 12px; }
+  .model-settings nav { flex-flow: row wrap; }
+}
+@media(max-width: 480px) {
+  .model-settings main, .model-settings .model-heading { padding-inline: 12px; }
+  .model-settings .card-grid, .model-settings .setting-fields { grid-template-columns: 1fr; }
+}
+
+.model-settings #model-form { margin-top: 14px; }
+.model-settings #bridge-state:not(:empty) { margin-top: 10px; }
+.model-settings #cli-path { overflow-wrap: anywhere; font-size: 12px; }
+
+.model-settings .model-picker { grid-column: 1 / -1; min-width: 0; display: grid; gap: 8px; }
+.model-settings #model-tip { font-size: 13px; padding: 8px 12px; background: var(--select-bg); border-left: 3px solid var(--select-line); border-radius: 4px; color: var(--ink); }
+.model-settings #install-guide { margin-top: 10px; }
+.model-settings #install-guide p { font-size: 12px; margin-top: 5px; }

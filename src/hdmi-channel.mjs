@@ -1,6 +1,7 @@
+import { calculationStatus, partialVerdict } from './result-status.mjs'
 import { compileChannelModels } from './channel-models.mjs'
 import { differentialFactor, lineParameters } from './stackup-channel.mjs'
-import { defaultHdmiMode, tmdsUnavailable } from './hdmi-mode.mjs'
+import { defaultHdmiMode, hdmiLanes, isHdmiClock, tmdsUnavailable } from './hdmi-mode.mjs'
 import { hdmiEndpointCheck, hdmiEndpointVerdict } from './hdmi-endpoints.mjs'
 
 import { appendLoadedLine, localizedLoads, returnCoverage, returnGeometry, RETURN_SEARCH_MM, viaParts } from './channel-discontinuities.mjs'
@@ -248,12 +249,15 @@ const sweepEndHz = mode => Math.max(6e9, 3 * mode.nyquistMHz * 1e6)
 export function simulateHdmi(layout, lane, mode = defaultHdmiMode, plotData = true, models) {
   if (!mode.supported) throw new Error(tmdsUnavailable)
   const nyquist = mode.nyquistMHz * 1e6
-  const ui = 1 / (mode.requiredTmdsLaneGbps * 1e9)
+  const frl = mode.link === 'frl'
+  if (frl && !hdmiLanes(mode).includes(lane)) throw new Error('该差分对在所选三通道 FRL 档位中不使用。')
+  const clock = isHdmiClock(lane, mode)
+  const ui = 1 / ((frl ? mode.laneGbps : mode.requiredTmdsLaneGbps) * 1e9)
   const upperLossHz = Math.max(3e9, 3 * nyquist)
   const sweepMaxHz = sweepEndHz(mode)
-  const eyeBandwidth = Math.max(12e9, 6 * nyquist)
+  const eyeBandwidth = frl ? Math.max(12e9, 4 * nyquist) : Math.max(12e9, 6 * nyquist)
   const external = compileChannelModels(models, layout, true, ZREF,
-    { low: 1e6, high: lane === 'CLK' ? sweepMaxHz : Math.max(sweepMaxHz, eyeBandwidth) })
+    { low: 1e6, high: clock ? sweepMaxHz : Math.max(sweepMaxHz, eyeBandwidth) })
   const cases = Object.fromEntries(Object.entries(scenarios).map(([key, scenario]) => {
     const { parts, order, length } = makeChannel(layout, scenario)
     const prepared = prepare(parts, scenario)
@@ -269,17 +273,19 @@ export function simulateHdmi(layout, lane, mode = defaultHdmiMode, plotData = tr
     const atNyquist = responseAt(nyquist)
     const at3G = responseAt(3e9)
     const upperLoss = upperLossHz === 3e9 ? -db(at3G.s21) : -db(responseAt(upperLossHz).s21)
-    const clockLoss = -db(responseAt(mode.clockMHz * 1e6).s21)
+    const clockLoss = frl ? null : -db(responseAt(mode.clockMHz * 1e6).s21)
     const risePs = Math.min(scenario.rise, ui * 1e12 * (key === 'typical' ? 0.30 : 0.45))
-    const eye = lane === 'CLK' ? null : makeEye(prepared, { ui, risePs, eyeBandwidth, plotData,
+    const eye = clock ? null : makeEye(prepared, { ui, risePs, eyeBandwidth, plotData, recoverClock: frl,
+      ...(frl ? { symmetricMask: true } : {}),
       ...(external ? { sampleResponse: responseAt, delay: external.delay +
         prepared.reduce((sum, part) => sum + (part.type === 'line' ? part.length * part.td : 0), 0) } : {}),
     })
-    if (![db(atNyquist.s21), upperLoss, clockLoss, ...(eye ? [eye.height, eye.width] : [])].every(Number.isFinite)) {
+    if (![db(atNyquist.s21), upperLoss, ...(frl ? [] : [clockLoss]), ...(eye ? [eye.height, eye.width] : [])].every(Number.isFinite)) {
       throw new Error('通道仿真未得到有限结果。')
     }
     return [key, { sweep, eye, order, length, s11: db(atNyquist.s11), loss: -db(atNyquist.s21),
-      loss3: -db(at3G.s21), upperLoss, clockLoss, risePs }]
+      loss3: -db(at3G.s21), upperLoss, clockLoss, risePs,
+      delayPs: prepared.reduce((sum, part) => sum + (part.type === 'line' ? part.length * part.td * 1e12 : 0), 0) }]
   }))
   const summary = layout.spans.map(span => ({ layer: span.layer, reference: span.section.reference,
     ground: span.lines.filter(line => line.ground).reduce((sum, line) => sum + line.length, 0),
@@ -294,16 +300,22 @@ export function simulateHdmi(layout, lane, mode = defaultHdmiMode, plotData = tr
     const name = [ref || '未识别器件', pin && `焊盘 ${pin}`, net].filter(Boolean).join(' · ')
     return name + (reason === 'unlocated' ? ' 未能定位到读取的铜线。' : ' 已定位到铜线，缺少电气模型。')
   })
-  const limits = [
-    ...(coverage.unresolvedMm + coverage.branchUnresolvedMm > 0.2 ?
-      [`有开口在距走线 ${RETURN_SEARCH_MM} mm 内找不到可核对的地铜。`] : []),
-    ...new Set(padLimits.length ? padLimits : missing.length ? ['缺少器件或焊盘模型：' + missing.join('、')] : []),
-    ...(layout.vias.some(via => !via.antipad || via.returnDistance === null || via.returnDistance > 3 || via.returnVerified === false) ?
-      ['有换层过孔缺少可核对的回流孔或避空。'] : []),
-  ]
+  const reasonCodes = [], limits = []
+  if (coverage.unresolvedMm + coverage.branchUnresolvedMm > 0.2) {
+    reasonCodes.push('RETURN_UNCONFIRMED')
+    limits.push(`有开口在距走线 ${RETURN_SEARCH_MM} mm 内找不到可核对的地铜。`)
+  }
+  if (padLimits.length || missing.length) {
+    reasonCodes.push('MISSING_MODEL')
+    limits.push(...new Set(padLimits.length ? padLimits : ['缺少器件或焊盘模型：' + missing.join('、')]))
+  }
+  if (layout.vias.some(via => !via.antipad || via.returnDistance === null || via.returnDistance > 3 || via.returnVerified === false)) {
+    reasonCodes.push('VIA_GEOMETRY')
+    limits.push('有换层过孔缺少可核对的回流孔或避空。')
+  }
   const insufficient = limits.length > 0
   const { eye, loss, clockLoss } = cases.stress
-  const failedChecks = lane === 'CLK' ? (clockLoss > 3 ? ['时钟插损超过 3 dB。'] : []) : [
+  const failedChecks = clock ? (clockLoss > 3 ? ['时钟插损超过 3 dB。'] : []) : [
     ...(loss > 3 ? ['Nyquist 插损超过 3 dB。'] : []),
     ...(eye.height < 0.70 ? ['眼高低于 70%。'] : []),
     ...(eye.width < 0.55 ? ['眼宽低于 0.55 UI。'] : []),
@@ -311,6 +323,7 @@ export function simulateHdmi(layout, lane, mode = defaultHdmiMode, plotData = tr
   const conditions = [
     ...(external?.conditions ?? []),
     ...(layout.vias.some(via => via.stubMm > 0) ? ['未使用的过孔段按附加电容估算，需核对高速孔段谐振。'] : []),
+    ...(frl ? ['两端和线缆须支持所选 FRL 档，并通过 SCDC 训练。眼图为无 FFE／CTLE 的板内估算，门限用于工程初筛。'] : []),
     ...(mode.link === 'tmds-scdc' ? ['两端须支持 SCDC 和 TMDS 扰码。'] : []),
     ...(mode.color === 'y420' ? ['两端和 EDID 须支持 YCbCr 4:2:0。'] : []),
   ]
@@ -320,14 +333,14 @@ export function simulateHdmi(layout, lane, mode = defaultHdmiMode, plotData = tr
     endpointCheck?.decision === 'conditional' && pcbDecision === 'works' ? 'conditional' : pcbDecision
   const verdict = { works: '预计能用（板内初筛）', conditional: '满足所列条件时预计能用',
     fails: endpointCheck?.decision === 'fails' ? hdmiEndpointVerdict : external ? '预计不能用（按所选通道模型）' : '预计不能用（板内初筛）',
-    unknown: '数据不足，无法判断能否使用' }[decision]
+    unknown: partialVerdict(reasonCodes) }[decision]
   let start = 0
   const loading = layout.spans.flatMap(span => {
     const items = localizedLoads(span, true, false).map(({ part, ...load }) => ({ ...load, at: start + load.at }))
     start += span.length
     return items
   })
-  return { cases, summary, coverage, longestImpedanceSection, loading, limits, unmodeledPads, failedChecks, conditions, verdict, decision, mode,
+  return { cases, summary, status: calculationStatus(decision, Number.isFinite(loss)), reasonCodes, coverage, longestImpedanceSection, loading, limits, unmodeledPads, failedChecks, conditions, verdict, decision, mode,
     pcbDecision, ...(external ? { usesExternalModels: true } : {}), ...(endpointCheck ? { endpointCheck } : {}),
     upperLossMHz: upperLossHz / 1e6, sweepMaxMHz: sweepMaxHz / 1e6 }
 }
@@ -336,7 +349,7 @@ export function exportHdmiSpice(layout, mode = defaultHdmiMode) {
   if (!mode.supported) throw new Error(tmdsUnavailable)
   const parts = makeChannel(layout, scenarios.typical).parts
   const lines = ['* PCB signal simulation - lossless odd-mode AC cross-check, 100-ohm ports',
-    `* ${mode.width} x ${mode.height} @ ${mode.refreshHz} Hz, ${mode.color} ${mode.depth}-bit, Nyquist ${mode.nyquistMHz} MHz`,
+    `* ${mode.label}, Nyquist ${mode.nyquistMHz} MHz`,
     'Vdrive src 0 AC 2', 'Rsource src in 100', 'Eincident incident 0 src 0 0.5', 'Ereflect refl 0 in incident 1']
   let from = 'in'
   for (const [i, part] of parts.entries()) {
